@@ -16,6 +16,10 @@
 
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS } from './summarize.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
+import { installDisplay, mountDisplayControls, currentZoom } from './display.js';
+
+// 表示（文字の大きさ・行間・背景）。index.html の <head> で先に当ててあるので、ここでは検査し直して合わせるだけ
+installDisplay();
 
 // PC の拡張機能（v0.13〜）は、要約を「要約した月」ごとのファイルに分けて書く。
 //   daruma-index.json    目次（全件数と、月ごとのファイル名・件数）
@@ -512,7 +516,8 @@ const PANE_MIN_RIGHT = 260; // 要約側に最低限残す幅
 let paneW = PANE_DEFAULT;
 
 function clampPane(w) {
-  const max = Math.max(PANE_MIN, innerWidth - PANE_MIN_RIGHT);
+  // 文字の大きさ（zoom）を変えていると、CSS の px で見た画面の幅は innerWidth / zoom になる
+  const max = Math.max(PANE_MIN, innerWidth / currentZoom() - PANE_MIN_RIGHT);
   return Math.round(Math.min(Math.max(w, PANE_MIN), max));
 }
 
@@ -556,7 +561,8 @@ function initSplitter() {
 
   addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    applyPaneWidth(startW + (e.clientX - startX), false);
+    // 指の動き（画面の px）を CSS の px に直す（文字の大きさを変えているとき）
+    applyPaneWidth(startW + (e.clientX - startX) / currentZoom(), false);
   });
 
   const end = (e) => {
@@ -714,8 +720,33 @@ function closeOverlay() {
 $('back').addEventListener('click', () => history.back());
 $('closeSettings').addEventListener('click', () => history.back());
 
-// Android の戻るジェスチャで一覧に戻れるようにする
-window.addEventListener('popstate', closeOverlay);
+// Android の戻るジェスチャで一覧に戻れるようにする。
+// 表示のシート（Aa）が開いているときは、シートだけ閉じる（詳細を開いたまま）
+window.addEventListener('popstate', () => {
+  if (!$('displaySheet').hidden) {
+    $('displaySheet').hidden = true;
+    return;
+  }
+  closeOverlay();
+});
+
+/* ------------------------------------------------------------ 表示（Aa） */
+
+mountDisplayControls($('displayControlsSettings'));
+function openDisplaySheet() {
+  mountDisplayControls($('displayControlsSheet'));
+  $('displaySheet').hidden = false;
+  history.pushState({ view: 'display' }, '');
+}
+const closeDisplaySheet = () => {
+  if (!$('displaySheet').hidden) history.back(); // popstate で閉じる
+};
+$('openDisplay').addEventListener('click', openDisplaySheet);
+$('openDisplay2').addEventListener('click', openDisplaySheet);
+$('displayClose').addEventListener('click', closeDisplaySheet);
+$('displaySheet').addEventListener('click', (e) => {
+  if (e.target === $('displaySheet')) closeDisplaySheet();
+});
 
 /* ------------------------------------------------------------ 認証 */
 
@@ -1736,10 +1767,16 @@ $('updateApp').addEventListener('click', async () => {
 function renderDiag() {
   const node = $('diag');
   if (!node) return;
-  setStatus(
-    node,
-    `画面 ${innerWidth} × ${innerHeight} px ／ 2ペイン: ${isWide() ? '有効' : '無効（560×560 以上で有効）'}`
-  );
+  const base = `画面 ${innerWidth} × ${innerHeight} px ／ 2ペイン: ${isWide() ? '有効' : '無効（560×560 以上で有効）'}`;
+  setStatus(node, base);
+  // 端末に保存してあるアプリの版（sw.js の CACHE）。更新が効いたかを確かめるのに使う
+  globalThis.caches
+    ?.keys()
+    .then((keys) => {
+      const v = keys.find((k) => k.startsWith('daruma-shell-'));
+      if (v && node.textContent === base) setStatus(node, `アプリ ${v.replace('daruma-shell-', '')} ／ ${base}`);
+    })
+    .catch(() => {});
 }
 addEventListener('resize', renderDiag);
 
@@ -2012,5 +2049,24 @@ for (const [id, memo] of [['noteAdd', false], ['noteAddMemo', true]]) {
 }
 
 if ('serviceWorker' in navigator) {
+  /*
+   * 新しい版が入ったら（sw.js が入れ替わったら）、開いた直後なら読み直して新しい画面にする。
+   * 何もしないと、更新が届いたあと「もう一度開き直すまで」古い画面のままになる。
+   * 要約の途中・共有から来た直後・しばらく使ったあとは、読み直さずに知らせるだけにする。
+   */
+  const hadController = !!navigator.serviceWorker.controller;
+  const bootAt = Date.now();
+  let swapped = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || swapped) return; // 初めて入れたときは読み直さなくてよい
+    swapped = true;
+    const busy =
+      mobileItems.some((r) => r.status === 'streaming' || r.status === 'starting') ||
+      !$('chooser').hidden ||
+      !$('noteBar').hidden ||
+      location.search.length > 0;
+    if (!busy && Date.now() - bootAt < 15_000) location.reload();
+    else setStatus($('status'), '新しい版が届きました。アプリを開き直すと切り替わります');
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

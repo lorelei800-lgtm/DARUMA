@@ -25,8 +25,11 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* 背景（display.js の data-theme。PC の extension/src/ui/theme.css と同じ色の組）。
+   付いていない＝「自動」のときは端末の明暗に従う */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
+    color-scheme: dark;
     --bg: #141318;
     --surface: #1d1c23;
     --surface-2: #26252e;
@@ -41,6 +44,49 @@
   }
 }
 
+/* 黒 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141318;
+  --surface: #1d1c23;
+  --surface-2: #26252e;
+  --fg: #f1eff7;
+  --fg-soft: #c4c1cf;
+  --muted: #8b8898;
+  --line: #312f3b;
+  --accent: #a97bff;
+  --accent-2: #3fd8df;
+  --accent-weak: rgba(169, 123, 255, .16);
+  --err: #ff7b7f;
+}
+
+/* 白（:root の既定と同じ。端末が暗くても白にする） */
+:root[data-theme="light"] { color-scheme: light; }
+
+/* セピア（Kindle の「セピア」に近い、紙のような色） */
+:root[data-theme="sepia"] {
+  color-scheme: light;
+  --bg: #f4ecd8;
+  --surface: #f9f3e3;
+  --surface-2: #ece1c7;
+  --fg: #3a2e20;
+  --fg-soft: #5a4936;
+  --muted: #8c7a62;
+  --line: #dfd0b2;
+}
+
+/* 緑（目に優しい淡い緑） */
+:root[data-theme="green"] {
+  color-scheme: light;
+  --bg: #dcebd5;
+  --surface: #e6f2e0;
+  --surface-2: #cfe1c6;
+  --fg: #1d2a1c;
+  --fg-soft: #3a4c38;
+  --muted: #66795f;
+  --line: #bfd4b6;
+}
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
 html, body {
@@ -48,14 +94,15 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--fg);
-  font: 16px/1.75 var(--font);
+  font: 16px/var(--lh, 1.72) var(--font);
   /* かな・約物を詰めて組む（Canva の日本語の組み方に近づける） */
   font-feature-settings: "palt";
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-y: contain;
 }
 
-.view { display: flex; flex-direction: column; height: 100dvh; }
+/* 文字の大きさ（display.js）は画面全体に zoom をかける。100dvh も一緒に伸び縮みするので --zoom で割り戻す */
+.view { display: flex; flex-direction: column; height: calc(100dvh / var(--zoom, 1)); }
 [hidden] { display: none !important; }
 
 /* 仕切りは 2ペインのときだけ出す。
@@ -365,7 +412,12 @@ html, body {
   margin: 0 0 14px;
 }
 .settings label { display: block; font-size: 12.5px; color: var(--fg-soft); margin-bottom: 6px; }
-.settings input[type="text"] {
+/* 入力欄・選択欄はどれも同じ形に（以前は API キー（password）と選択欄に当たっていなかった） */
+.settings input[type="text"],
+.settings input[type="password"],
+.settings select {
+  display: block;
+  margin-bottom: 14px;
   width: 100%;
   font: inherit;
   font-size: 16px;
@@ -421,7 +473,7 @@ code {
   border-radius: 12px;
   box-shadow: 0 1px 2px rgba(64, 32, 128, .05), 0 2px 10px rgba(64, 32, 128, .04);
 }
-.note-card .nq { font-size: 14px; line-height: 1.7; color: var(--fg); }
+.note-card .nq { font-size: 14px; line-height: var(--lh, 1.72); color: var(--fg); }
 .note-card .nm {
   margin-top: 8px;
   padding: 8px 11px;
@@ -478,7 +530,7 @@ code {
      * 指では掴めなかった。当たり判定は実体の幅で取ること。
      */
     grid-template-columns: var(--pane-w, 360px) var(--split-w, 14px) 1fr;
-    height: 100dvh;
+    height: calc(100dvh / var(--zoom, 1));
   }
 
   .splitter {
@@ -718,7 +770,7 @@ code {
 .dhead .chip { font-size: 11px; padding: 1px 8px; }
 .dbar { gap: 6px; margin-bottom: 8px; }
 .dbar .btn { font-size: 12.5px; padding: 5px 12px; }
-.md { line-height: 1.7; }
+.md { line-height: var(--lh, 1.72); }
 .md h2 { margin: 14px 0 4px; }
 .md h3 { margin: 12px 0 3px; }
 .md ul { margin: 2px 0 8px; }
@@ -783,3 +835,59 @@ code {
 }
 /* リンクのボタン（「YouTube で開く」）に下線を出さない */
 a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+/* =========================================================
+ * 表示（文字の大きさ・行間・背景、display.js）。設定画面と「Aa」のシートの両方に置く
+ * ========================================================= */
+.icon-btn.aa { flex: 0 0 auto; font: 700 15px/1 var(--font); letter-spacing: -.02em; }
+/* 詳細の見出し帯では、題名が残りの幅を取って「Aa」を右端に寄せる */
+#detailView .top .title { flex: 1 1 auto; min-width: 0; }
+
+/* 2ペインで一覧の幅を狭くしたとき（「Aa」の分、ボタンが 5 つになった）、見出しの帯からボタンがはみ出さないように詰める */
+#listView { container-type: inline-size; }
+@container (max-width: 300px) {
+  #listView .top { gap: 2px; }
+  #listView .top .mark,
+  #listView .top .title { display: none; }
+  #listView .top .icon-btn { width: 30px; }
+}
+
+/* 行間を「詰める」にしたとき、要約の段落・箇条書きの間も詰める（PC と同じ） */
+[data-spacing="tight"] .md p { margin: 3px 0; }
+[data-spacing="tight"] .md li { margin: 2px 0; }
+[data-spacing="tight"] .md h2 { margin-top: 14px; }
+[data-spacing="tight"] .md ul { margin: 3px 0 6px; }
+
+/* 変えた結果が後ろに見えるよう、背景はうっすら暗くするだけ */
+.sheet-backdrop.light { background: rgba(0, 0, 0, .12); }
+.sheet-backdrop.light .sheet { box-shadow: 0 -8px 30px rgba(0, 0, 0, .18); }
+
+.dc { display: flex; flex-direction: column; gap: 14px; }
+.dc-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dc-label { flex: 0 0 auto; min-width: 6.5em; white-space: nowrap; font-size: 12.5px; color: var(--fg-soft); }
+.dc-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.dc-seg > * {
+  font: inherit; font-size: 13.5px; line-height: 1; min-height: 38px; padding: 0 14px;
+  border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-soft);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.dc-seg > :first-child { border-left: 0; }
+.dc-seg > button:disabled { opacity: .35; cursor: default; }
+.dc-seg > button[aria-pressed="true"] { background: var(--accent-weak); color: var(--accent); font-weight: 650; }
+.dc-seg > .dc-val:disabled { opacity: 1; }
+.dc-val { min-width: 62px; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--fg); }
+.dc-themes { display: flex; gap: 6px; flex-wrap: wrap; }
+.dc-theme {
+  font: inherit; display: inline-flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 6px 4px 4px; min-width: 46px; border: 0; border-radius: 10px; background: transparent;
+  color: var(--muted); cursor: pointer;
+}
+.dc-theme[aria-pressed="true"] { color: var(--accent); font-weight: 650; }
+.dc-tname { font-size: 11px; line-height: 1; }
+.dc-swatch { width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgba(128, 128, 128, .45); }
+.dc-theme[aria-pressed="true"] .dc-swatch { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.dc-swatch[data-swatch="auto"]  { background: linear-gradient(135deg, #f7f6fb 50%, #141318 50%); }
+.dc-swatch[data-swatch="light"] { background: #f7f6fb; }
+.dc-swatch[data-swatch="sepia"] { background: #f4ecd8; }
+.dc-swatch[data-swatch="green"] { background: #dcebd5; }
+.dc-swatch[data-swatch="dark"]  { background: #141318; }
