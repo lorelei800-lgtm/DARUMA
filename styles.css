@@ -13,6 +13,7 @@
   --accent: #8b3dff;
   --accent-2: #00c4cc;
   --accent-weak: #f1e9ff;
+  --err: #e5484d;
   --grad: linear-gradient(120deg, #7d2ae8 0%, #8b3dff 35%, #00c4cc 100%);
 
   --font: "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
@@ -36,6 +37,7 @@
     --accent: #a97bff;
     --accent-2: #3fd8df;
     --accent-weak: rgba(169, 123, 255, .16);
+    --err: #ff7b7f;
   }
 }
 
@@ -188,7 +190,7 @@ html, body {
   background: var(--surface);
 }
 .status:empty { display: none; }
-.status.err { color: #e5484d; }
+.status.err { color: var(--err); }
 .status a { color: inherit; text-decoration: underline; word-break: break-all; }
 
 /* --------------------------------------------------------- 一覧 */
@@ -285,6 +287,9 @@ html, body {
 }
 .btn.primary {
   background: var(--grad);
+  /* グラデーションの紫寄りの側を使う（白い文字が青緑の上に乗って読みにくくならないように） */
+  background-size: 160% 100%;
+  background-position: 0% 50%;
   border-color: transparent;
   color: #fff;
   font-weight: 600;
@@ -626,7 +631,7 @@ code {
 .rq .rq-body { flex: 1 1 auto; min-width: 0; }
 .rq .rq-t { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rq .rq-s { font-size: 11.5px; color: var(--muted); }
-.rq .rq-s.err { color: var(--accent); }
+.rq .rq-s.err { color: var(--err); }
 .rq .rq-acts { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
 .rq .rq-acts .btn { font-size: 12px; padding: 4px 10px; }
 
@@ -671,7 +676,7 @@ code {
 .note-card .src { font-size: 10.5px; color: var(--accent); margin-left: 6px; }
 
 /* --------------------------------------------------------- 要約を消す */
-.dbar .btn.del { margin-left: auto; color: #c0392b; }
+.dbar .btn.del { margin-left: auto; color: var(--err); }
 
 /* =========================================================
  * 縦を詰める（2026-11、Galaxy Z Fold を開いたときは縦が短い）
@@ -757,10 +762,10 @@ code {
 .chip.rel { font-weight: 650; }
 .chip.rel-A { color: #2f8f4e; }
 .chip.rel-B { color: #b7791f; background: rgba(183, 121, 31, .14); }
-.chip.rel-C { color: #c0392b; background: rgba(192, 57, 43, .14); }
+.chip.rel-C { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent); }
 .rel-why { grid-column: 2; font-size: 11.5px; color: var(--muted); line-height: 1.5; margin: 0; }
 .row .m .rel-B { color: #b7791f; font-weight: 650; }
-.row .m .rel-C { color: #c0392b; font-weight: 650; }
+.row .m .rel-C { color: var(--err); font-weight: 650; }
 
 /* 題名・印・理由は右の列に固定する（明示した列の要素が先に置かれ、印の並びが絵の列に押し出されるため） */
 .dhead h1, .dhead .chips-static, .dhead .rel-why { grid-column: 2; }
