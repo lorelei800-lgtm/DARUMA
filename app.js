@@ -29,6 +29,8 @@ const NOTES_FILE = 'daruma-notes.json';
 // スマホで作った要約はこの別ファイルに書く。PC が書く daruma-archive.json を
 // 両側から書くと衝突するので、書き手を1つに保ったまま合流させる。
 const MOBILE_FILE = 'daruma-mobile.json';
+// クラウド（Google Apps Script、cloud/daruma-cloud.gs）が、PC が閉じている間に要約して書くファイル。読むだけ
+const CLOUD_FILE = 'daruma-cloud.json';
 // drive.file は「このアプリが作ったファイル」だけを扱える権限。
 // Drive 全体への書き込み権限は要らない。
 const SCOPE = [
@@ -44,6 +46,9 @@ let items = [];
 // 混ぜて1つにすると、Drive を取り込み直したときに端末側の要約が消える。
 let driveItems = [];
 let mobileItems = [];
+// クラウドが作った要約（daruma-cloud.json）。PC が取り込んで要約ファイルに載るまでは、こちらから出す
+let cloudItems = [];
+let cloudStatus = null;
 let term = '';
 let generatedAt = 0;
 let notesData = [];
@@ -612,6 +617,7 @@ function renderDetail(r) {
     r.channel,
     fmtDur(r.durationSec),
     r.source === 'video-native' ? '動画解析' : r.lang ? `字幕 ${r.lang}` : null,
+    r.cloud ? 'クラウド' : null,
     // スマホで要約したときに読んだ量（利用料の目安）
     r.tokensIn ? `${fmtTokens(r.tokensIn)} トークン` : null,
     fmtDate(r.updatedAt),
@@ -1052,6 +1058,18 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
       /* ノート取得の失敗は要約の取り込みを妨げない */
     }
 
+    // クラウドの要約（v0.23.0〜）。使っていなければファイルが無いだけ
+    try {
+      const cloud = await fetchDriveJsonIfChanged(token, CLOUD_FILE);
+      if (cloud.data) {
+        await idb.set('cloud', cloud.data);
+        cloud.commit();
+        applyCloud(cloud.data);
+      }
+    } catch (_) {
+      /* クラウドの取得の失敗は要約の取り込みを妨げない */
+    }
+
     const fresh = unreadCount() - unreadBefore;
     if (!quiet || fresh > 0) {
       setStatus(
@@ -1085,6 +1103,8 @@ function isDeleted(r) {
 function recomputeItems() {
   const map = new Map();
   for (const r of driveItems) if (!isDeleted(r)) map.set(r.videoId, r);
+  // クラウドの要約は、PC・スマホの要約が無い動画にだけ出す（PC が字幕で作ったほうが正確）
+  for (const r of cloudItems) if (r?.videoId && r.quick && !map.has(r.videoId) && !isDeleted(r)) map.set(r.videoId, r);
   for (const r of mobileItems) {
     if (isDeleted(r)) continue;
     const cur = map.get(r.videoId);
@@ -1095,6 +1115,35 @@ function recomputeItems() {
   renderUnread();
   renderPeriod();
   renderList();
+}
+
+function applyCloud(data) {
+  cloudItems = (data?.items || []).filter((r) => r && r.videoId && r.quick);
+  cloudStatus = data?.status || null;
+  recomputeItems();
+  renderCloudStatus();
+}
+
+/** 設定に出す、クラウドの動き（最後に動いた時刻・今日の本数・エラー）。 */
+function renderCloudStatus() {
+  const st = cloudStatus;
+  const box = $('cloudStatus');
+  if (!box) return;
+  if (!st) {
+    setStatus(box, 'クラウドの要約は使っていません');
+    return;
+  }
+  const d = new Date(st.lastRunAt || 0);
+  const hm = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const bits = [`クラウドが最後に動いた時刻 ${st.lastRunAt ? hm : '—'}`];
+  if (st.paused) bits.push('一時停止中');
+  else if (st.dailyLimit) bits.push(`今日 ${st.today || 0} / ${st.dailyLimit} 本`);
+  bits.push(`届いている要約 ${cloudItems.length} 件`);
+  // 30 分おきに動くはずなので、半日止まっていれば知らせる
+  const stale = st.lastRunAt && Date.now() - st.lastRunAt > 12 * 60 * 60 * 1000;
+  if (stale) bits.push('半日以上動いていません');
+  if (st.error) bits.push(`エラー: ${st.error}`);
+  setStatus(box, bits.join('・'), !!(st.error || stale));
 }
 
 function applyData(data) {
@@ -1644,6 +1693,8 @@ $('clearCache').addEventListener('click', async () => {
   const meta = await idb.get('archive').catch(() => null);
   for (const f of meta?.months || []) await idb.set(monthCacheKey(f), null);
   await idb.set('archive', null);
+  await idb.set('cloud', null);
+  cloudItems = [];
   // 「取り込み済み」の覚えも消す。残すと、次の取り込みで「変わっていない」と判断して
   // 何も落とさず、消したまま戻らなくなる。ノートは消していないので、ノートの覚えは残す。
   for (const k of Object.keys(localStorage)) {
@@ -1728,6 +1779,12 @@ $('q').addEventListener('input', (e) => {
   const cached = await loadCachedArchive().catch(() => null);
   if (cached) applyData(cached);
   mobileItems = (await idb.get('mobile').catch(() => null)) || [];
+  const cachedCloud = await idb.get('cloud').catch(() => null);
+  if (cachedCloud) {
+    cloudItems = (cachedCloud.items || []).filter((r) => r && r.videoId && r.quick);
+    cloudStatus = cachedCloud.status || null;
+  }
+  renderCloudStatus();
   // 前回の生成中に画面を閉じた分が「要約中」のまま残らないようにする。
   for (const r of mobileItems) {
     if (r.status === 'streaming' || r.status === 'starting') {
