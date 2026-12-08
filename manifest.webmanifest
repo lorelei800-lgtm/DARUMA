@@ -11,8 +11,8 @@
   },
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#fbfbfd",
-  "theme_color": "#d32118",
+  "background_color": "#f7f6fb",
+  "theme_color": "#8b3dff",
   "lang": "ja",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

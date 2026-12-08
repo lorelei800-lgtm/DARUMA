@@ -1,19 +1,22 @@
-/* DARUMA PWA — スマホでの閲覧に振り切ったレイアウト。 */
+/* DARUMA PWA — スマホでの閲覧に振り切ったレイアウト。
+   見た目（2026-12〜）: Canva 風。淡いラベンダーの地に白い面、紫〜青緑のグラデーション、Noto Sans JP。
+   PC の拡張機能（extension/src/ui/theme.css）と同じ色。 */
 
 :root {
-  --bg: #fbfbfd;
+  --bg: #f7f6fb;
   --surface: #ffffff;
-  --surface-2: #f3f4f7;
-  --fg: #14161a;
-  --fg-soft: #4b5158;
-  --muted: #868d97;
-  --line: #e6e8ee;
-  --accent: #d32118;
-  --accent-2: #ef352b;
-  --accent-weak: #fdecea;
+  --surface-2: #f2f0f8;
+  --fg: #0e1318;
+  --fg-soft: #3d4150;
+  --muted: #7b8090;
+  --line: #e6e2f0;
+  --accent: #8b3dff;
+  --accent-2: #00c4cc;
+  --accent-weak: #f1e9ff;
+  --grad: linear-gradient(120deg, #7d2ae8 0%, #8b3dff 35%, #00c4cc 100%);
 
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN",
-          "Noto Sans JP", sans-serif;
+  --font: "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+          system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Consolas, monospace;
   --ease: cubic-bezier(.2, .7, .3, 1);
 
@@ -23,16 +26,16 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e0f13;
-    --surface: #16181e;
-    --surface-2: #1d2027;
-    --fg: #e9ebf0;
-    --fg-soft: #b8bdc7;
-    --muted: #7e8592;
-    --line: #262a33;
-    --accent: #ff6b5e;
-    --accent-2: #ff9083;
-    --accent-weak: #2b1614;
+    --bg: #141318;
+    --surface: #1d1c23;
+    --surface-2: #26252e;
+    --fg: #f1eff7;
+    --fg-soft: #c4c1cf;
+    --muted: #8b8898;
+    --line: #312f3b;
+    --accent: #a97bff;
+    --accent-2: #3fd8df;
+    --accent-weak: rgba(169, 123, 255, .16);
   }
 }
 
@@ -44,6 +47,8 @@ html, body {
   background: var(--bg);
   color: var(--fg);
   font: 16px/1.75 var(--font);
+  /* かな・約物を詰めて組む（Canva の日本語の組み方に近づける） */
+  font-feature-settings: "palt";
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-y: contain;
 }
@@ -70,7 +75,7 @@ html, body {
 .top .mark { width: 26px; height: 26px; flex: 0 0 auto; }
 .top .title {
   font-size: 16px;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -.01em;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -170,8 +175,8 @@ html, body {
   cursor: pointer;
 }
 .chips button[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--grad);
+  border-color: transparent;
   color: #fff;
 }
 
@@ -183,7 +188,7 @@ html, body {
   background: var(--surface);
 }
 .status:empty { display: none; }
-.status.err { color: var(--accent); }
+.status.err { color: #e5484d; }
 .status a { color: inherit; text-decoration: underline; word-break: break-all; }
 
 /* --------------------------------------------------------- 一覧 */
@@ -272,13 +277,19 @@ html, body {
   font: inherit;
   font-size: 13.5px;
   padding: 9px 16px;
-  border-radius: 999px;
+  border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--fg-soft);
   cursor: pointer;
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary {
+  background: var(--grad);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 3px 10px rgba(125, 42, 232, .28);
+}
 .btn[aria-pressed="true"] { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
 
 .md h2 {
@@ -402,7 +413,8 @@ code {
   background: var(--surface);
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
-  border-radius: 10px;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(64, 32, 128, .05), 0 2px 10px rgba(64, 32, 128, .04);
 }
 .note-card .nq { font-size: 14px; line-height: 1.7; color: var(--fg); }
 .note-card .nm {
@@ -727,7 +739,7 @@ code {
   border: 1px solid var(--accent); background: var(--surface); color: var(--accent);
   white-space: nowrap; cursor: pointer;
 }
-.unread-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.unread-btn[aria-pressed="true"] { background: var(--grad); border-color: transparent; color: #fff; }
 .unread-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
   padding: 4px 12px; font-size: 12.5px; color: var(--fg-soft);
@@ -737,7 +749,7 @@ code {
 .unread-bar .btn { font-size: 12px; padding: 3px 10px; }
 .row.unread .t::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 2px 0;
-  border-radius: 50%; background: var(--accent); vertical-align: middle;
+  border-radius: 50%; background: var(--grad); vertical-align: middle;
 }
 .row:not(.unread) .t { font-weight: 550; }
 
@@ -753,3 +765,16 @@ code {
 /* 題名・印・理由は右の列に固定する（明示した列の要素が先に置かれ、印の並びが絵の列に押し出されるため） */
 .dhead h1, .dhead .chips-static, .dhead .rel-why { grid-column: 2; }
 .dhead .rel-why { order: 1; } /* 印の並びの下に出す */
+
+/* --------------------------------------------------------- Canva 風の仕上げ（2026-12〜） */
+/* 一覧の画面の「DARUMA」の文字はグラデーション */
+#listView .top .title {
+  font-weight: 800;
+  letter-spacing: .02em;
+  background: var(--grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+/* リンクのボタン（「YouTube で開く」）に下線を出さない */
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
