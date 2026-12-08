@@ -27,6 +27,8 @@
 
       <div class="searchbar">
         <input id="q" type="search" placeholder="タイトル・チャンネル・本文を検索" autocomplete="off" />
+        <!-- 新着（まだ開いていない、自動で届いた要約）だけを出す -->
+        <button id="unreadBtn" class="unread-btn" aria-pressed="false" hidden></button>
         <!-- 期間で遡る。千件を超えるとスクロールでは遡れないため -->
         <select id="period" aria-label="期間"></select>
       </div>
@@ -40,6 +42,11 @@
 
       <!-- チャンネルの絞り込みは外した（縦の場所を空けるため。チャンネル名は検索欄で探せる） -->
       <div id="status" class="status"></div>
+      <!-- 新着だけを出しているときの帯 -->
+      <div id="unreadBar" class="unread-bar" hidden>
+        <span id="unreadText"></span>
+        <button id="markAllRead" class="btn">すべて既読にする</button>
+      </div>
       <!-- PC に頼んだ動画（届くまでここに出す） -->
       <div id="requests" class="requests" hidden></div>
       <main id="list" class="list"></main>

@@ -1,0 +1,154 @@
+/*
+ * 要約の信頼度（v0.22.0〜）。
+ *
+ * 要約 1 本ごとに、手元で分かる手がかりから 0〜100 の点と A・B・C を付け、理由を添える。
+ * Gemini は呼ばない（費用ゼロ）。要約・深掘りの層ごとに、表示するときに計算する。
+ *
+ * 手がかり:
+ *   - 何を元にしたか: 人が付けた字幕 ＞ 自動字幕 ＞ 動画を直接読んだもの
+ *   - 要約の数字が字幕にあるか（lib/factcheck.js の checkFacts の結果）
+ *   - Gemini による突き合わせで指摘があったか（行った場合だけ）
+ *   - 動画の後半まで拾えているか（要約の [m:ss] の最後の時刻と、動画の長さ）
+ *   - 途中で切れていないか（生成の終了理由）、見出しの形があるか、短すぎないか
+ *
+ * このファイルは PWA（web/reliability.js）にも同じものを置いている。直したら両方に写すこと
+ * （tests/reliability.test.mjs が中身の一致を確かめる）。chrome.* も DOM も使わない。
+ */
+
+export const GRADE_A = 85;
+export const GRADE_B = 65;
+
+const TS = /\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g;
+
+/** 要約の中のいちばん後ろの時刻（秒）。無ければ null。 */
+export function lastTimestamp(text) {
+  let max = null;
+  for (const m of String(text || '').matchAll(TS)) {
+    const sec = m[3] != null ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
+    if (max == null || sec > max) max = sec;
+  }
+  return max;
+}
+
+/**
+ * 信頼度を計る。
+ * @param {object} p
+ *   text        要約の本文
+ *   source      'transcript' | 'video-native' | ''（古い要約）
+ *   track       'manual' | 'auto' | undefined（字幕の種類。v0.22.0 より前の要約には無い）
+ *   durationSec 動画の長さ
+ *   check       checkFacts の結果 { numbers, missing, more }
+ *   verify      突き合わせの結果 { issues, fixedAt }
+ *   gen         生成の記録 { finish, cut, tries }
+ * @returns {{ score: number, grade: 'A'|'B'|'C', reasons: Array<{code: string, good?: boolean}> }}
+ */
+export function assessSummary({ text, source, track, durationSec, check, verify, gen } = {}) {
+  const reasons = [];
+  let score = 100;
+  const minus = (n, r) => {
+    score -= n;
+    reasons.push({ ...r, pts: n });
+  };
+  const body = String(text || '');
+
+  // 元にしたもの
+  if (source === 'video-native') minus(15, { code: 'video_native' });
+  else if (track === 'auto') minus(5, { code: 'auto_captions' });
+  else if (track === 'manual') reasons.push({ code: 'manual_captions', good: true });
+
+  // 途中で切れた
+  if (gen && (gen.cut || (gen.finish && gen.finish !== 'STOP'))) minus(40, { code: 'cut_off', finish: gen.finish || null });
+
+  // 数字の照らし合わせ（字幕があるときだけ）
+  if (check && check.numbers > 0) {
+    const missing = (check.missing || []).length + (check.more || 0);
+    if (missing > 0) minus(Math.round(Math.min(30, (missing / check.numbers) * 50)), { code: 'numbers_missing', n: missing, of: check.numbers });
+    else reasons.push({ code: 'numbers_ok', n: check.numbers, good: true });
+  }
+
+  // Gemini による突き合わせ（行ったときだけ）
+  if (verify && Array.isArray(verify.issues)) {
+    if (verify.fixedAt) reasons.push({ code: 'fixed', good: true });
+    else if (verify.issues.length) minus(Math.min(30, verify.issues.length * 8), { code: 'verify_issues', n: verify.issues.length });
+    else reasons.push({ code: 'verified', good: true });
+  }
+
+  // 動画の後半まで拾えているか（3 分未満の動画は見ない）
+  if (durationSec >= 180 && body) {
+    const last = lastTimestamp(body);
+    if (last == null) minus(10, { code: 'no_timestamps' });
+    else {
+      const pct = Math.round((Math.min(last, durationSec) / durationSec) * 100);
+      if (pct < 50) minus(20, { code: 'coverage_low', pct });
+      else if (pct < 75) minus(8, { code: 'coverage_low', pct });
+    }
+  }
+
+  // 形（見出しが 2 つ以上）と分量
+  if (body && (body.match(/^##\s/gm) || []).length < 2) minus(10, { code: 'format' });
+  if (durationSec >= 600 && body.replace(/\s/g, '').length < 150) minus(20, { code: 'too_short' });
+
+  score = Math.max(0, Math.min(100, score));
+  const grade = score >= GRADE_A ? 'A' : score >= GRADE_B ? 'B' : 'C';
+  return { score, grade, reasons };
+}
+
+/**
+ * 生成をやり直す価値があるか（先回り要約など、だれも見ていない要約で 1 回だけ使う）。
+ * 空・途中で切れたときだけ。見出しの形は見ない（要約の書き方を変えている人では毎回やり直しになり、
+ * 費用が倍になるため。形の崩れは信頼度で知らせる）。
+ */
+export function shouldRetry(text, gen) {
+  if (!String(text || '').trim()) return true;
+  return !!(gen && (gen.cut || (gen.finish && gen.finish !== 'STOP')));
+}
+
+/* ------------------------------------------------------------ 表示用の文 */
+
+const TEXT = {
+  ja: {
+    label: '信頼度 {g}',
+    video_native: '字幕が無く、動画を直接読んで要約',
+    auto_captions: '自動字幕から要約（固有名詞の誤りに注意）',
+    manual_captions: '人が付けた字幕から要約',
+    cut_off: '生成が途中で切れた可能性',
+    numbers_missing: '数字 {of} 件中 {n} 件が字幕に見当たらない',
+    numbers_ok: '数字 {n} 件はすべて字幕で確認',
+    verify_issues: '突き合わせで {n} 件の指摘',
+    verified: '突き合わせで指摘なし',
+    fixed: '指摘を反映して直した',
+    no_timestamps: '時刻が無い',
+    coverage_low: '動画の {pct}% までしか拾えていない',
+    format: '見出しの形が崩れている',
+    too_short: '動画の長さに比べて短すぎる',
+  },
+  en: {
+    label: 'Reliability {g}',
+    video_native: 'No subtitles; summarized from the video itself',
+    auto_captions: 'From auto-generated captions (names may be off)',
+    manual_captions: 'From human-made subtitles',
+    cut_off: 'Generation may have been cut off',
+    numbers_missing: '{n} of {of} numbers not found in the transcript',
+    numbers_ok: 'All {n} numbers found in the transcript',
+    verify_issues: '{n} issues found by the cross-check',
+    verified: 'Cross-check found no issues',
+    fixed: 'Revised after the cross-check',
+    no_timestamps: 'No timestamps',
+    coverage_low: 'Covers only {pct}% of the video',
+    format: 'Headings are missing',
+    too_short: 'Too short for the video length',
+  },
+};
+
+const fill = (s, v) => String(s).replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
+
+/** 印の文（「信頼度 A」）。 */
+export const gradeLabel = (rel, lang = 'ja') => fill((TEXT[lang] || TEXT.ja).label, { g: rel.grade });
+
+/** 理由の文の一覧。悪い理由を先に（大きく下げたものから）、良い理由は後ろに。 */
+export function reasonTexts(rel, lang = 'ja') {
+  const t = TEXT[lang] || TEXT.ja;
+  return [...rel.reasons]
+    .sort((a, b) => Number(!!a.good) - Number(!!b.good) || (b.pts || 0) - (a.pts || 0))
+    .map((r) => (t[r.code] ? fill(t[r.code], r) : r.code));
+}

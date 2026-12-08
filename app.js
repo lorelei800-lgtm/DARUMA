@@ -15,6 +15,7 @@
  */
 
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS } from './summarize.js';
+import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 
 // PC の拡張機能（v0.13〜）は、要約を「要約した月」ごとのファイルに分けて書く。
 //   daruma-index.json    目次（全件数と、月ごとのファイル名・件数）
@@ -326,6 +327,7 @@ function haystack(r) {
 function filtered() {
   const t = norm(term);
   return items.filter((r) => {
+    if (unreadOnly && !isUnread(r)) return false;
     if (!inPeriod(r)) return false;
     if (!t) return true;
     return haystack(r).includes(t);
@@ -346,7 +348,7 @@ function renderList() {
       el(
         'div',
         'empty',
-        'まだ要約がありません。上に YouTube の URL を貼るか、YouTube アプリの共有から DARUMA を選んでください。PC で作った要約を読むには、設定から Google と連携します。'
+        'まだ要約がありません。上の 🔗 から YouTube の URL を貼るか、YouTube アプリの共有から DARUMA を選んでください。PC で作った要約を読むには、設定から Google と連携します。'
       )
     );
     return;
@@ -402,7 +404,13 @@ function buildRow(r) {
     ].filter(Boolean)) {
       meta.appendChild(el('span', null, bit));
     }
+    // 信頼度が低いものだけ一覧にも出す（A は普通なので出さない）
+    if (!working && (r.quick || r.deep)) {
+      const rel = relOf(r);
+      if (rel.grade !== 'A') meta.appendChild(el('span', `rel-${rel.grade}`, gradeLabel(rel)));
+    }
     body.appendChild(meta);
+    if (isUnread(r)) row.classList.add('unread');
     if (r.headline) body.appendChild(el('div', 'h', r.headline));
 
     row.dataset.videoId = r.videoId;
@@ -442,6 +450,7 @@ function renderDetailPlaceholder() {
 }
 
 function openDetail(r) {
+  markRead(r.videoId);
   selectedId = r.videoId;
   detailTier = r.deep ? 'deep' : 'quick';
   renderDetail(r);
@@ -608,6 +617,20 @@ function renderDetail(r) {
     fmtDate(r.updatedAt),
   ].filter(Boolean)) {
     chips.appendChild(el('span', 'chip', bit));
+  }
+  // 信頼度（reliability.js）。B・C なら理由も 1 行で出す。印を押すと理由を全部出す
+  if ((r.quick || r.deep) && !['starting', 'streaming'].includes(r.status)) {
+    const t = detailTier === 'deep' && r.deep ? 'deep' : 'quick';
+    const rel = relOf(r, t);
+    const chip = el('span', `chip rel rel-${rel.grade}`, gradeLabel(rel));
+    chips.appendChild(chip);
+    const why = el('p', 'rel-why', reasonTexts(rel).slice(0, 2).join(' ／ '));
+    why.hidden = rel.grade === 'A';
+    chip.addEventListener('click', () => {
+      why.textContent = reasonTexts(rel).join(' ／ ');
+      why.hidden = false;
+    });
+    head.appendChild(why);
   }
   head.appendChild(chips);
   box.appendChild(head);
@@ -991,6 +1014,7 @@ async function pushMobileToDrive({ force = false } = {}) {
 }
 
 async function pullFromDrive({ interactive = false, quiet = false } = {}) {
+  const unreadBefore = unreadCount();
   const btn = $('refresh');
   btn.classList.add('spin');
   if (!quiet) setStatus($('status'), 'Drive から取り込んでいます…');
@@ -1028,14 +1052,17 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
       /* ノート取得の失敗は要約の取り込みを妨げない */
     }
 
-    if (!quiet) {
+    const fresh = unreadCount() - unreadBefore;
+    if (!quiet || fresh > 0) {
       setStatus(
         $('status'),
-        arch.unchanged
-          ? `最新です（${items.length} 件・${fmtDate(generatedAt)} 時点）`
-          : `${items.length} 件を取り込みました（${fmtDate(generatedAt)} 時点）`
+        fresh > 0
+          ? `新着 ${fresh} 件が届きました`
+          : arch.unchanged
+            ? `最新です（${items.length} 件・${fmtDate(generatedAt)} 時点）`
+            : `${items.length} 件を取り込みました（${fmtDate(generatedAt)} 時点）`
       );
-      setTimeout(() => setStatus($('status'), ''), 4000);
+      setTimeout(() => setStatus($('status'), ''), fresh > 0 ? 8000 : 4000);
     }
     await settleRequests();
   } catch (e) {
@@ -1065,6 +1092,7 @@ function recomputeItems() {
   }
   // 要約した日の新しい順（質問しただけの古い動画が先頭に来ないように）
   items = [...map.values()].sort((a, b) => summarizedAt(b) - summarizedAt(a));
+  renderUnread();
   renderPeriod();
   renderList();
 }
@@ -1151,6 +1179,8 @@ async function runSummarize(input) {
 
   try {
     for await (const ev of streamSummary({ apiKey: LS.apiKey, model: LS.model, videoId, fps: VIDEO_FPS[LS.videoDetail] })) {
+      if (ev.finish) rec.gen = { quick: { ...(rec.gen?.quick || {}), finish: ev.finish, tries: 1 } };
+      if (ev.cut) rec.gen = { quick: { ...(rec.gen?.quick || {}), cut: true, tries: 1 } };
       if (ev.usage) {
         rec.tokensIn = ev.usage.promptTokenCount || rec.tokensIn || 0;
         rec.tokensOut = ev.usage.candidatesTokenCount || rec.tokensOut || 0;
@@ -1694,6 +1724,7 @@ $('q').addEventListener('input', (e) => {
   initSplitter();
   // 消した要約の控えは、一覧を作る前に読む（消したものが一瞬出ないように）
   mobileDeletes = (await idb.get('deletes').catch(() => null)) || [];
+  await loadReadState();
   const cached = await loadCachedArchive().catch(() => null);
   if (cached) applyData(cached);
   mobileItems = (await idb.get('mobile').catch(() => null)) || [];
@@ -1727,6 +1758,91 @@ $('q').addEventListener('input', (e) => {
     pullFromDrive({ interactive: false });
   }
 })();
+
+/* ------------------------------------------------- 新着（未読）の棚 */
+
+/*
+ * 自動で届いた要約（先回り要約・PC に頼んだもの）を、Kindle の新着のように並べる。
+ * 「新着」= この機能を使い始めた後に要約され、まだ開いていないもの。
+ * 使い始める前の数千件を全部「未読」にしないよう、最初に開いた時刻を境目にする。
+ * 既読はこの端末だけで覚える（PC には送らない）。
+ */
+let readState = { since: 0, read: {} };
+let unreadOnly = false;
+const READ_KEEP = 5000;
+
+async function loadReadState() {
+  const v = await idb.get('readState').catch(() => null);
+  if (v && v.since) readState = { since: v.since, read: v.read || {} };
+  else {
+    readState = { since: Date.now(), read: {} };
+    await idb.set('readState', readState).catch(() => {});
+  }
+}
+
+function isUnread(r) {
+  if (!r || r.status === 'starting' || r.status === 'streaming' || r.status === 'error') return false;
+  if (!(r.quick || r.deep)) return false;
+  return summarizedAt(r) > readState.since && !readState.read[r.videoId];
+}
+
+const unreadCount = () => items.reduce((n, r) => n + (isUnread(r) ? 1 : 0), 0);
+
+function markRead(videoId) {
+  if (readState.read[videoId]) return;
+  readState.read[videoId] = Date.now();
+  // 古い記録から捨てる
+  const ids = Object.keys(readState.read);
+  if (ids.length > READ_KEEP) {
+    ids.sort((a, b) => readState.read[a] - readState.read[b]);
+    for (const id of ids.slice(0, ids.length - READ_KEEP)) delete readState.read[id];
+  }
+  idb.set('readState', readState).catch(() => {});
+  // 行の印を外し、数を出し直す（一覧は作り直さない。スクロール位置を保つ）
+  document.querySelector(`#list .row[data-video-id="${CSS.escape(videoId)}"]`)?.classList.remove('unread');
+  renderUnread();
+}
+
+function renderUnread() {
+  const n = unreadCount();
+  const btn = $('unreadBtn');
+  btn.textContent = `新着 ${n}`;
+  btn.hidden = !n && !unreadOnly;
+  btn.setAttribute('aria-pressed', String(unreadOnly));
+  $('unreadBar').hidden = !unreadOnly;
+  $('unreadText').textContent = n ? `まだ開いていない要約 ${n} 件` : '新着はすべて読みました';
+  $('markAllRead').hidden = !n;
+  // ホーム画面のアイコンに数を出す（対応している端末だけ）
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge?.())?.catch?.(() => {});
+}
+
+$('unreadBtn').addEventListener('click', () => {
+  unreadOnly = !unreadOnly;
+  $('list').scrollTop = 0;
+  renderUnread();
+  renderList();
+});
+$('markAllRead').addEventListener('click', () => {
+  const now = Date.now();
+  for (const r of items) if (isUnread(r)) readState.read[r.videoId] = now;
+  idb.set('readState', readState).catch(() => {});
+  unreadOnly = false;
+  renderUnread();
+  renderList();
+});
+
+// 信頼度（reliability.js）。表示する層（深掘りがあれば深掘り）で計る
+function relOf(r, t = r.deep ? 'deep' : 'quick') {
+  return assessSummary({
+    text: r[t] || r.quick || r.deep,
+    source: r.source,
+    track: r.track,
+    durationSec: r.durationSec,
+    check: r.checks?.[t],
+    verify: r.verify?.[t],
+    gen: r.gen?.[t],
+  });
+}
 
 /* ------------------------------------------------- 要約を消す */
 

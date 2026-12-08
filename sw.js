@@ -8,12 +8,13 @@
 
 // 版番号を上げると、次に開いたときに新しいシェルを取り直す。
 // アプリ本体を変えたら必ず上げること。
-const CACHE = 'daruma-shell-v17';
+const CACHE = 'daruma-shell-v18';
 const SHELL = [
   './',
   './index.html',
   './app.js',
   './summarize.js',
+  './reliability.js',
   './styles.css',
   './icons/icon-192.png',
   './icons/icon-512.png',

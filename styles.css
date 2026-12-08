@@ -718,3 +718,38 @@ code {
   .detail-body { padding: 12px 20px calc(40px + var(--safe-bottom)); }
   .dhead img { max-height: none; }
 }
+
+/* --------------------------------------------------------- 新着（未読）の棚 */
+.unread-btn {
+  flex: 0 0 auto;
+  font: inherit; font-size: 13px; font-weight: 650;
+  padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--accent); background: var(--surface); color: var(--accent);
+  white-space: nowrap; cursor: pointer;
+}
+.unread-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.unread-bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 4px 12px; font-size: 12.5px; color: var(--fg-soft);
+  background: var(--accent-weak); border-bottom: 1px solid var(--line);
+}
+.unread-bar span { flex: 1 1 auto; }
+.unread-bar .btn { font-size: 12px; padding: 3px 10px; }
+.row.unread .t::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 2px 0;
+  border-radius: 50%; background: var(--accent); vertical-align: middle;
+}
+.row:not(.unread) .t { font-weight: 550; }
+
+/* --------------------------------------------------------- 信頼度（reliability.js） */
+.chip.rel { font-weight: 650; }
+.chip.rel-A { color: #2f8f4e; }
+.chip.rel-B { color: #b7791f; background: rgba(183, 121, 31, .14); }
+.chip.rel-C { color: #c0392b; background: rgba(192, 57, 43, .14); }
+.rel-why { grid-column: 2; font-size: 11.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+.row .m .rel-B { color: #b7791f; font-weight: 650; }
+.row .m .rel-C { color: #c0392b; font-weight: 650; }
+
+/* 題名・印・理由は右の列に固定する（明示した列の要素が先に置かれ、印の並びが絵の列に押し出されるため） */
+.dhead h1, .dhead .chips-static, .dhead .rel-why { grid-column: 2; }
+.dhead .rel-why { order: 1; } /* 印の並びの下に出す */

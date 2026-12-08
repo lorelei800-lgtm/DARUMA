@@ -137,8 +137,10 @@ function parseLine(line) {
   if (json.usageMetadata) out.push({ usage: json.usageMetadata });
   const text = (cand.content?.parts || []).map((p) => p.text || '').join('');
   if (text) out.push({ text });
-  if (cand.finishReason && cand.finishReason !== 'STOP') {
-    out.push({ warning: `生成が ${cand.finishReason} で終了しました` });
+  if (cand.finishReason) {
+    // 終了理由（信頼度に使う。reliability.js）
+    out.push({ finish: cand.finishReason });
+    if (cand.finishReason !== 'STOP') out.push({ warning: `生成が ${cand.finishReason} で終了しました` });
   }
   return out;
 }
@@ -175,6 +177,8 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  // 正常に終わった応答は終了理由を付けてくる。無いまま終わったら途中で切れている
+  let sawFinish = false;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -182,12 +186,20 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? ''; // 行の途中は次へ持ち越す
-    for (const line of lines) for (const ev of parseLine(line)) yield ev;
+    for (const line of lines) for (const ev of parseLine(line)) {
+      if (ev.finish) sawFinish = true;
+      yield ev;
+    }
   }
 
   // ストリームが改行で終わらないことがある。ここで流し込まないと要約の末尾が消える。
   buffer += decoder.decode();
-  for (const line of buffer.split('\n')) for (const ev of parseLine(line)) yield ev;
+  let finished = false;
+  for (const line of buffer.split('\n')) for (const ev of parseLine(line)) {
+    if (ev.finish) finished = true;
+    yield ev;
+  }
+  if (!finished && !sawFinish) yield { cut: true, warning: '応答が途中で切れた可能性があります' };
 }
 
 /* ------------------------------------------------------------ 付随情報 */
