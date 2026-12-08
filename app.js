@@ -14,7 +14,7 @@
  * 同じファイルを PC と両方から書くと衝突するため、その設計は別途行う。
  */
 
-import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS } from './summarize.js';
+import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 import { installDisplay, mountDisplayControls, currentZoom } from './display.js';
 
@@ -220,6 +220,7 @@ function appendInline(parent, text, videoId) {
 }
 
 function appendTimestamps(parent, text, videoId) {
+  text = splitTimestampGroups(text); // [0:22, 5:17] → [0:22] [5:17]
   let last = 0;
   text.replace(TS_RE, (match, ts, idx) => {
     if (idx > last) parent.appendChild(document.createTextNode(text.slice(last, idx)));
@@ -420,7 +421,7 @@ function buildRow(r) {
     }
     body.appendChild(meta);
     if (isUnread(r)) row.classList.add('unread');
-    if (r.headline) body.appendChild(el('div', 'h', r.headline));
+    if (r.headline) body.appendChild(el('div', 'h', stripTimestamps(r.headline)));
 
     row.dataset.videoId = r.videoId;
     row.setAttribute('aria-selected', String(selectedId === r.videoId));

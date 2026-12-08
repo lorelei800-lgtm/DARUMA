@@ -19,11 +19,14 @@ export const GRADE_A = 85;
 export const GRADE_B = 65;
 
 const TS = /\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g;
+// 1 つのかっこに並んだ時刻（[0:22, 5:17]）の 2 つ目以降も数える（lib/summary.js の splitTimestampGroups と同じ分け方）
+const TS_GROUP = /\[(\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[,、，;；/／]|[-–—~〜～])\s*\d{1,2}:\d{2}(?::\d{2})?)+)\]/g;
+const splitGroups = (s) => s.replace(TS_GROUP, (_, inner) => inner.replace(/\d{1,2}:\d{2}(?::\d{2})?/g, (t) => `[${t}] `));
 
 /** 要約の中のいちばん後ろの時刻（秒）。無ければ null。 */
 export function lastTimestamp(text) {
   let max = null;
-  for (const m of String(text || '').matchAll(TS)) {
+  for (const m of splitGroups(String(text || '')).matchAll(TS)) {
     const sec = m[3] != null ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
     if (max == null || sec > max) max = sec;
   }

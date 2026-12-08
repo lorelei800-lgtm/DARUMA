@@ -221,6 +221,36 @@ export async function fetchOEmbed(videoId) {
   }
 }
 
+/*
+ * 1 つのかっこに時刻が並んだもの（[0:22, 5:17]・[2:10-3:40]）を、1 つずつのかっこに分ける
+ * （[0:22] [5:17]・[2:10]–[3:40]）。モデルはこう書くことがあり、そのままでは時刻のボタンにならなかった。
+ * 描画する前（PC の extension/src/lib/summary.js と同じ）に通す。
+ */
+const TS_ONE = '\\d{1,2}:\\d{2}(?::\\d{2})?';
+const TS_SEP = '(?:[,、，;；/／]|[-–—~〜～])';
+export const TS_GROUP = new RegExp(`\\[(${TS_ONE}(?:\\s*${TS_SEP}\\s*${TS_ONE})+)\\]`, 'g');
+// 見出し（一覧に出す冒頭の 3 行）から時刻を落とすときの形。1 つでも、並んでいても
+// 前の空白ごと落とす（「…OS [0:22]。」が「…OS 。」にならないように）
+const TS_ANY = new RegExp(`\\s*\\[${TS_ONE}(?:\\s*${TS_SEP}\\s*${TS_ONE})*\\]`, 'g');
+
+/** 保存済みの見出しから時刻を落とす。前の版で作った見出しには [0:22, 5:17] が残っていることがある。 */
+export function stripTimestamps(s) {
+  if (!s) return s;
+  return String(s)
+    .split('\n')
+    .map((l) => l.replace(TS_ANY, ''))
+    .join('\n');
+}
+
+export function splitTimestampGroups(text) {
+  return String(text ?? '').replace(TS_GROUP, (_, inner) =>
+    inner
+      .replace(/\s*[-–—~〜～]\s*/g, '–')
+      .replace(/\s*[,、，;；/／]\s*/g, ' ')
+      .replace(new RegExp(TS_ONE, 'g'), (t) => `[${t}]`)
+  );
+}
+
 /** 要約 Markdown の冒頭の箇条書きを3行ぶん取り出す（一覧に出す見出し用）。 */
 export function firstBullet(md, max = 3) {
   if (!md) return '';
@@ -228,7 +258,7 @@ export function firstBullet(md, max = 3) {
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => /^[-*・]\s+/.test(l))
-    .map((l) => l.replace(/^[-*・]\s+/, '').replace(/\[\d{1,2}:\d{2}(?::\d{2})?\]\s*/g, ''))
+    .map((l) => l.replace(/^[-*・]\s+/, '').replace(TS_ANY, ''))
     .filter(Boolean);
   return bullets.slice(0, max).join('\n').slice(0, 400);
 }
