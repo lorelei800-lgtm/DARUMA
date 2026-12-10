@@ -16,7 +16,7 @@
 
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
-import { installDisplay, mountDisplayControls, currentZoom } from './display.js';
+import { installDisplay, mountDisplayControls, currentZoom, preloadFonts } from './display.js';
 
 // 表示（文字の大きさ・行間・背景）。index.html の <head> で先に当ててあるので、ここでは検査し直して合わせるだけ
 installDisplay();
@@ -735,6 +735,7 @@ window.addEventListener('popstate', () => {
 
 mountDisplayControls($('displayControlsSettings'));
 function openDisplaySheet() {
+  preloadFonts(); // 書体の見本のため（開いたときだけ）
   mountDisplayControls($('displayControlsSheet'));
   $('displaySheet').hidden = false;
   history.pushState({ view: 'display' }, '');
@@ -1661,6 +1662,7 @@ function openSettings() {
   $('videoDetail').value = LS.videoDetail;
   $('shareMode').value = LS.shareMode;
   renderDiag();
+  preloadFonts(); // 「表示」の書体の見本のため（開いたときだけ）
   // 設定は 2ペインでも全画面で出す
   document.querySelector('.shell').hidden = true;
   $('notesView').hidden = true;

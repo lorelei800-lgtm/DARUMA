@@ -5,6 +5,7 @@
  *   画面の高さ（100dvh）は zoom で一緒に伸び縮みしてしまうので、styles.css で --zoom で割り戻す。
  * 行間は --lh（要約・ノートの本文の line-height）と data-spacing（詰めるときの段落の間隔）。
  * 背景は data-theme（styles.css の色の組）。'auto' のときは付けず、端末の明暗に従う。
+ * 書体は --read-font と data-font。要約・ノートの本文だけに効く（下の FONT_FACES）。
  *
  * 設定はこの端末だけに保存する（PC とは画面の大きさが違うので、同期しない）。
  * 開いた瞬間に元の表示が一瞬出ないよう、index.html の <head> でも同じ値を先に当てている。
@@ -15,7 +16,49 @@ export const SCALE_MAX = 130;
 export const SCALE_STEP = 2;
 export const LINE_SPACINGS = { tight: 1.45, normal: 1.72, wide: 2 };
 export const COLOR_THEMES = ['auto', 'light', 'sepia', 'green', 'dark'];
-export const DISPLAY_DEFAULTS = { uiScale: 100, lineSpacing: 'normal', colorTheme: 'auto' };
+/*
+ * 書体（2026-12〜）。Kindle のように、要約・ノートの本文だけを変える（ボタンや見出しの帯は変えない）。
+ * ゴシック以外は、選んだときだけ Google Fonts から書体を読み込む（書体のファイルを取りに行くだけで、
+ * 要約や個人の情報は送らない）。読み込めないとき（オフライン）は、端末にある近い書体で出る。
+ * PC（extension/src/ui/display.js）と同じ選択肢・同じ書体。
+ */
+export const FONT_FACES = {
+  gothic: { stack: null, family: null },
+  mincho: {
+    stack: '"Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", serif',
+    family: 'Noto+Serif+JP:wght@400;600',
+  },
+  ud: {
+    stack: '"BIZ UDPGothic", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif',
+    family: 'BIZ+UDPGothic:wght@400;700',
+  },
+  maru: {
+    stack: '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", sans-serif',
+    family: 'Zen+Maru+Gothic:wght@400;700',
+  },
+};
+export const FONT_KEYS = Object.keys(FONT_FACES);
+export const FONT_LABELS = { gothic: 'ゴシック', mincho: '明朝', ud: 'UD ゴシック', maru: '丸ゴシック' };
+
+/** その書体を読み込む CSS の URL。ゴシック（端末の書体）は null。 */
+export function fontCssUrl(key) {
+  const f = FONT_FACES[key]?.family;
+  return f ? `https://fonts.googleapis.com/css2?family=${f}&display=swap` : null;
+}
+
+/** 書体の CSS を <head> に足す（同じものは 1 回だけ）。文字を描くときに要る分だけが落ちてくる。 */
+export function loadFont(key) {
+  const href = fontCssUrl(key);
+  if (!href || typeof document === 'undefined' || !document.head) return;
+  const id = `daruma-font-${key}`;
+  if (document.getElementById(id)) return;
+  const link = document.createElement('link');
+  link.id = id;
+  link.rel = 'stylesheet';
+  link.href = href;
+  document.head.appendChild(link);
+}
+export const DISPLAY_DEFAULTS = { uiScale: 100, lineSpacing: 'normal', colorTheme: 'auto', fontFace: 'gothic' };
 
 export const THEME_LABELS = { auto: '自動', light: '白', sepia: 'セピア', green: '緑', dark: '黒' };
 export const SPACING_LABELS = { tight: '詰める', normal: '標準', wide: '広げる' };
@@ -30,7 +73,8 @@ export function normalizeDisplay(v = {}) {
   const uiScale = Number.isFinite(n) && n >= SCALE_MIN && n <= SCALE_MAX ? n : DISPLAY_DEFAULTS.uiScale;
   const lineSpacing = Object.hasOwn(LINE_SPACINGS, v?.lineSpacing) ? v.lineSpacing : DISPLAY_DEFAULTS.lineSpacing;
   const colorTheme = COLOR_THEMES.includes(v?.colorTheme) ? v.colorTheme : DISPLAY_DEFAULTS.colorTheme;
-  return { uiScale, lineSpacing, colorTheme };
+  const fontFace = Object.hasOwn(FONT_FACES, v?.fontFace) ? v.fontFace : DISPLAY_DEFAULTS.fontFace;
+  return { uiScale, lineSpacing, colorTheme, fontFace };
 }
 
 /** 大きさを 1 段階上げる（dir=1）・下げる（dir=-1）。端ではそのまま。 */
@@ -71,6 +115,16 @@ export function applyDisplay(v, root = document.documentElement) {
   root.dataset.spacing = d.lineSpacing;
   if (d.colorTheme === 'auto') delete root.dataset.theme;
   else root.dataset.theme = d.colorTheme;
+  // 書体は本文（.md・ノート）にだけ効く --read-font で（styles.css）
+  const stack = FONT_FACES[d.fontFace].stack;
+  if (stack) {
+    root.style.setProperty('--read-font', stack);
+    root.dataset.font = d.fontFace;
+  } else {
+    root.style.removeProperty?.('--read-font');
+    delete root.dataset.font;
+  }
+  loadFont(d.fontFace);
   if (typeof document !== 'undefined') {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', barColor(d.colorTheme, prefersDark()));
@@ -118,6 +172,7 @@ function sync() {
     val.title = d.uiScale === 100 ? '' : '押すと標準（100%）に戻す';
     for (const b of box.querySelectorAll('[data-spacing-v]')) b.setAttribute('aria-pressed', String(b.dataset.spacingV === d.lineSpacing));
     for (const b of box.querySelectorAll('[data-theme-v]')) b.setAttribute('aria-pressed', String(b.dataset.themeV === d.colorTheme));
+    for (const b of box.querySelectorAll('[data-font-v]')) b.setAttribute('aria-pressed', String(b.dataset.fontV === d.fontFace));
   }
 }
 
@@ -167,9 +222,30 @@ export function mountDisplayControls(container) {
   }
   th.appendChild(tg);
 
-  container.append(size, sp, th);
+  // 書体（Kindle のように、それぞれの書体で見本を出す）。見本の書体は、操作を開いたときに preloadFonts で読み込む
+  const ft = h('div', 'dc-row');
+  ft.appendChild(h('span', 'dc-label', '書体'));
+  const fg = h('div', 'dc-fonts');
+  for (const k of FONT_KEYS) {
+    const b = h('button', 'dc-font');
+    b.dataset.fontV = k;
+    b.setAttribute('aria-label', FONT_LABELS[k]);
+    const sample = h('span', 'dc-fsample', '亜あ');
+    sample.style.fontFamily = FONT_FACES[k].stack || '';
+    b.append(sample, h('span', 'dc-tname', FONT_LABELS[k]));
+    b.addEventListener('click', () => (saveDisplay({ fontFace: k }), sync()));
+    fg.appendChild(b);
+  }
+  ft.appendChild(fg);
+
+  container.append(size, sp, th, ft);
   mounted.add(container);
   sync();
+}
+
+/** 書体の見本を出す前に（「Aa」のシート・設定を開いたとき）。起動しただけでは Google Fonts に取りに行かない */
+export function preloadFonts() {
+  for (const k of FONT_KEYS) loadFont(k);
 }
 
 let installed = false;

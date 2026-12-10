@@ -27,6 +27,21 @@
             r.style.setProperty('--lh', String(lh));
             r.dataset.spacing = d.lineSpacing;
           }
+          // 書体（要約・ノートの本文）。display.js の FONT_FACES と同じ
+          var font = {
+            mincho: ['"Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", serif', 'Noto+Serif+JP:wght@400;600'],
+            ud: ['"BIZ UDPGothic", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif', 'BIZ+UDPGothic:wght@400;700'],
+            maru: ['"Zen Maru Gothic", "Hiragino Maru Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", sans-serif', 'Zen+Maru+Gothic:wght@400;700']
+          }[d.fontFace];
+          if (font) {
+            r.style.setProperty('--read-font', font[0]);
+            r.dataset.font = d.fontFace;
+            var link = document.createElement('link');
+            link.id = 'daruma-font-' + d.fontFace;
+            link.rel = 'stylesheet';
+            link.href = 'https://fonts.googleapis.com/css2?family=' + font[1] + '&display=swap';
+            document.head.appendChild(link);
+          }
           var bar = { light: '#ffffff', sepia: '#f9f3e3', green: '#e6f2e0', dark: '#1d1c23' }[d.colorTheme];
           if (bar) {
             r.dataset.theme = d.colorTheme;
@@ -163,7 +178,8 @@
           <h2>表示</h2>
           <div id="displayControlsSettings"></div>
           <p class="hint">
-            文字の大きさ・行間・背景を変えます。PC の DARUMA と同じ選択肢で、この端末だけに保存されます。
+            文字の大きさ・行間・背景・書体を変えます。PC の DARUMA と同じ選択肢で、この端末だけに保存されます。
+            書体は Kindle のように要約・ノートの本文だけを変えます（ゴシック以外は、選んだときに Google Fonts から書体のファイルを読み込みます。要約などの中身は送りません）。
             一覧や要約の画面の上の「Aa」からも変えられます。真ん中の % を押すと 100% に戻ります。「自動」は端末の明るい・暗いの設定に合わせます。
           </p>
         </section>
