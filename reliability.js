@@ -10,6 +10,7 @@
  *   - Gemini による突き合わせで指摘があったか（行った場合だけ）
  *   - 動画の後半まで拾えているか（要約の [m:ss] の最後の時刻と、動画の長さ）
  *   - 途中で切れていないか（生成の終了理由）、見出しの形があるか、短すぎないか
+ *   - 形が崩れていないか（v0.26.1〜。同じ見出しが 2 回・文の途中の見出し・ありえない時刻。下の structureIssues）
  *
  * このファイルは PWA（web/reliability.js）にも同じものを置いている。直したら両方に写すこと
  * （tests/reliability.test.mjs が中身の一致を確かめる）。chrome.* も DOM も使わない。
@@ -22,6 +23,44 @@ const TS = /\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g;
 // 1 つのかっこに並んだ時刻（[0:22, 5:17]）の 2 つ目以降も数える（lib/summary.js の splitTimestampGroups と同じ分け方）
 const TS_GROUP = /\[(\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[,、，;；/／]|[-–—~〜～])\s*\d{1,2}:\d{2}(?::\d{2})?)+)\]/g;
 const splitGroups = (s) => s.replace(TS_GROUP, (_, inner) => inner.replace(/\d{1,2}:\d{2}(?::\d{2})?/g, (t) => `[${t}] `));
+
+/*
+ * 形の崩れ（v0.26.1〜）。2 つの生成が混ざった・書いている途中で最初から書き直した、といったときに出る、
+ * 人が書くはずのない形を拾う。要約の書き方（プロンプト）を変えていても、ふつうは出ない形だけを見る。
+ *   dupHeading  同じ「## 見出し」が 2 回ある（「## 3行サマリ」が 2 つ、など）
+ *   midHeading  文の途中に「## 」がある（「… London ## 3行サマリ」）
+ *   badTimes    ありえない時刻（[1:75]・[47:32:46] など、または動画の長さを超える）の数
+ */
+const H2 = /^##[ \t]+(.+?)[ \t]*$/gm;
+const MID_HEADING = /[^\s#][ \t]+#{2,}[ \t]+\S/;
+const TS_ANY_DIGITS = /\[(\d+):(\d{2})(?::(\d{2}))?\]/g;
+
+export function structureIssues(text, durationSec) {
+  const body = splitGroups(String(text || ''));
+  const seen = new Set();
+  let dupHeading = false;
+  for (const m of body.matchAll(H2)) {
+    const k = m[1].replace(/\s+/g, '');
+    if (seen.has(k)) dupHeading = true;
+    seen.add(k);
+  }
+  const midHeading = body.split('\n').some((line) => !/^\s*#/.test(line) && MID_HEADING.test(line));
+  let badTimes = 0;
+  // 動画の長さを少し超える時刻は、終わり際の言い回しの誤差として許す
+  const limit = durationSec > 0 ? durationSec + Math.max(30, durationSec * 0.02) : Infinity;
+  for (const m of body.matchAll(TS_ANY_DIGITS)) {
+    const [a, b, c] = [+m[1], +m[2], m[3] != null ? +m[3] : null];
+    const sec = c != null ? a * 3600 + b * 60 + c : a * 60 + b;
+    if (b >= 60 || (c != null && c >= 60) || sec > limit) badTimes++;
+  }
+  return { dupHeading, midHeading, badTimes };
+}
+
+/** 作り直すべき崩れ方か（同じ見出しが 2 回・文の途中の見出し）。 */
+export function isGarbled(text) {
+  const s = structureIssues(text);
+  return s.dupHeading || s.midHeading;
+}
 
 /** 要約の中のいちばん後ろの時刻（秒）。無ければ null。 */
 export function lastTimestamp(text) {
@@ -87,6 +126,13 @@ export function assessSummary({ text, source, track, durationSec, check, verify,
     }
   }
 
+  // 形が崩れている（2 つの生成が混ざったなど）。中身を信じてよい手がかりにならないので大きく下げる
+  if (body) {
+    const st = structureIssues(body, durationSec);
+    if (st.dupHeading || st.midHeading) minus(45, { code: 'garbled' });
+    if (st.badTimes > 0) minus(Math.min(30, st.badTimes * 10), { code: 'bad_times', n: st.badTimes });
+  }
+
   // 形（見出しが 2 つ以上）と分量
   if (body && (body.match(/^##\s/gm) || []).length < 2) minus(10, { code: 'format' });
   if (durationSec >= 600 && body.replace(/\s/g, '').length < 150) minus(20, { code: 'too_short' });
@@ -97,13 +143,15 @@ export function assessSummary({ text, source, track, durationSec, check, verify,
 }
 
 /**
- * 生成をやり直す価値があるか（先回り要約など、だれも見ていない要約で 1 回だけ使う）。
- * 空・途中で切れたときだけ。見出しの形は見ない（要約の書き方を変えている人では毎回やり直しになり、
- * 費用が倍になるため。形の崩れは信頼度で知らせる）。
+ * 生成をやり直す価値があるか（1 回だけ作り直す）。
+ * 空・途中で切れた・形が崩れた（isGarbled。同じ見出しが 2 回・文の途中の見出し）とき。
+ * 「見出しが無い」だけでは作り直さない（要約の書き方を変えている人では毎回やり直しになり、
+ * 費用が倍になるため。それは信頼度で知らせる）。
  */
 export function shouldRetry(text, gen) {
   if (!String(text || '').trim()) return true;
-  return !!(gen && (gen.cut || (gen.finish && gen.finish !== 'STOP')));
+  if (gen && (gen.cut || (gen.finish && gen.finish !== 'STOP'))) return true;
+  return isGarbled(text);
 }
 
 /* ------------------------------------------------------------ 表示用の文 */
@@ -123,6 +171,8 @@ const TEXT = {
     no_timestamps: '時刻が無い',
     coverage_low: '動画の {pct}% までしか拾えていない',
     format: '見出しの形が崩れている',
+    garbled: '要約の形が崩れている（同じ見出しが 2 回・文の途中に見出しなど）。作り直しをおすすめします',
+    bad_times: 'ありえない時刻が {n} 件（動画の長さを超えるなど）',
     too_short: '動画の長さに比べて短すぎる',
   },
   en: {
@@ -139,6 +189,8 @@ const TEXT = {
     no_timestamps: 'No timestamps',
     coverage_low: 'Covers only {pct}% of the video',
     format: 'Headings are missing',
+    garbled: 'The summary is garbled (repeated or misplaced headings). Re-summarizing is recommended',
+    bad_times: '{n} impossible timestamps (beyond the video length, etc.)',
     too_short: 'Too short for the video length',
   },
 };
