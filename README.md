@@ -88,6 +88,9 @@ Gemini API がブラウザから直接叩けること（CORS 許可）は実測�
 
 要約の画面と一覧に、PC と同じ信頼度の印（`reliability.js`、拡張機能の `lib/reliability.js` と同じ中身）を出す。
 
+要約は、PC と同じ `tidy.js`（拡張機能の `lib/tidy.js` と同じ中身）で形を整えて出す（コロンが抜けた時刻 `[127:43]` → `[1:27:43]`、
+「なし」だけの節を省く など）。スマホで作った要約は保存する前にも整える。保存済みの要約は書き換えず、表示するときに整う。
+
 ### クラウドの要約（2026-12〜）
 
 PC を閉じている間も、クラウド（利用者自身の Google Apps Script）が選んだチャンネルの新着を要約し、
@@ -235,7 +238,10 @@ Cloudflare Pages を使う場合は、このディレクトリを指定して `n
 ```
 index.html            一覧 / 詳細 / 設定の3画面
 app.js                OAuth・Drive取得・描画・IndexedDBキャッシュ
-display.js            文字の大きさ・行間・背景（PC と同じ選択肢）
+display.js            文字の大きさ・行間・背景・書体（PC と同じ選択肢）
+summarize.js          スマホで作る要約（動画を Gemini に直接読ませる）・時刻の扱い
+reliability.js        信頼度（PC の lib/reliability.js と同じ中身）
+tidy.js               要約の形を整える（PC の lib/tidy.js と同じ中身）
 styles.css            スマホ優先。大画面では読み幅を制限
 sw.js                 アプリシェルのみキャッシュ（認証とAPIは素通し）
 manifest.webmanifest

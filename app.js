@@ -15,6 +15,7 @@
  */
 
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
+import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 import { installDisplay, mountDisplayControls, currentZoom, preloadFonts } from './display.js';
 
@@ -679,7 +680,8 @@ function renderDetail(r) {
   }
 
   const text = detailTier === 'deep' ? r.deep || r.quick : r.quick || r.deep;
-  const body = renderMarkdown(text, r.videoId);
+  // 書き終わった要約は、形を機械的に直して出す（PC で作った前の要約も直って見える。tidy.js）
+  const body = renderMarkdown(r.status === 'streaming' || r.status === 'starting' ? text : tidySummary(text, { durationSec: r.durationSec }), r.videoId);
   box.appendChild(body);
 
   // PC で交わした質問と回答。要約の下に続けて出す。
@@ -1278,6 +1280,7 @@ async function runSummarize(input) {
       if (ev.warning) setStatus($('status'), ev.warning, true);
     }
     rec.status = 'done';
+    rec.quick = tidySummary(rec.quick, { durationSec: rec.durationSec });
     rec.headline = firstBullet(rec.quick);
     rec.updatedAt = Date.now();
     if (!rec.quick.trim()) {
@@ -1931,7 +1934,7 @@ $('markAllRead').addEventListener('click', () => {
 // 信頼度（reliability.js）。表示する層（深掘りがあれば深掘り）で計る
 function relOf(r, t = r.deep ? 'deep' : 'quick') {
   return assessSummary({
-    text: r[t] || r.quick || r.deep,
+    text: tidySummary(r[t] || r.quick || r.deep, { durationSec: r.durationSec }),
     source: r.source,
     track: r.track,
     durationSec: r.durationSec,
