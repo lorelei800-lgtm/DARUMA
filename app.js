@@ -14,6 +14,7 @@
  * 同じファイルを PC と両方から書くと衝突するため、その設計は別途行う。
  */
 
+import { createAuth } from './auth.js';
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
 import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
@@ -43,6 +44,8 @@ const SCOPE = [
   'https://www.googleapis.com/auth/drive.file',
 ].join(' ');
 const DEFAULT_MODEL = 'gemini-3.6-flash';
+// Google の許可が戻ってくる先（このページ自身）。Google Cloud の「承認済みのリダイレクト URI」に登録する
+const REDIRECT_URI = location.origin + location.pathname;
 
 const $ = (id) => document.getElementById(id);
 
@@ -70,8 +73,6 @@ let mobileDeletes = [];
 let pcDeleted = {};
 const DELETE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 let tokenClient = null;
-let accessToken = null;
-let tokenExpiresAt = 0;
 
 /* ------------------------------------------------------------ 保存領域 */
 
@@ -81,6 +82,15 @@ const LS = {
   },
   set clientId(v) {
     localStorage.setItem('daruma.clientId', v);
+  },
+  // クライアント シークレットも、この端末から Google のトークンの窓口にだけ送る。
+  // 入れておくと「更新トークン」を使えて、開くたびの認証が要らなくなる（auth.js）
+  get clientSecret() {
+    return localStorage.getItem('daruma.clientSecret') || '';
+  },
+  set clientSecret(v) {
+    if (v) localStorage.setItem('daruma.clientSecret', v);
+    else localStorage.removeItem('daruma.clientSecret');
   },
   // Gemini のキーはこの端末から出さない。送り先は Gemini API だけ。
   get apiKey() {
@@ -112,6 +122,12 @@ const LS = {
     localStorage.setItem('daruma.shareMode', ['pc', 'phone'].includes(v) ? v : 'ask');
   },
 };
+
+const auth = createAuth({
+  getClientId: () => LS.clientId,
+  getClientSecret: () => LS.clientSecret,
+  scope: SCOPE,
+});
 
 // 要約データは数MBになりうるので localStorage ではなく IndexedDB に置く。
 const idb = {
@@ -780,9 +796,8 @@ function requestToken({ interactive }) {
     client.callback = (res) => {
       clearTimeout(timer);
       if (res.error) return reject(new Error(res.error_description || res.error));
-      accessToken = res.access_token;
-      tokenExpiresAt = Date.now() + (Number(res.expires_in) || 3600) * 1000 - 60_000;
-      resolve(accessToken);
+      // 端末に保存して、1 時間以内の開き直し・更新では認証の画面を出さない
+      resolve(auth.remember(res.access_token, res.expires_in));
     };
     client.error_callback = (err) => {
       clearTimeout(timer);
@@ -794,14 +809,22 @@ function requestToken({ interactive }) {
 }
 
 async function getToken({ interactive = false } = {}) {
-  if (accessToken && Date.now() < tokenExpiresAt) return accessToken;
+  // 保存済みの許可 → 更新トークンで裏で受け取る、の順。どちらも無いときだけ Google のライブラリに頼る
+  const silent = await auth.silentToken();
+  if (silent) return silent;
   return requestToken({ interactive });
 }
 
 /* ------------------------------------------------------------ Drive */
 
 async function driveFetch(url, token) {
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  let res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) {
+    // 保存していた許可が先に無効になっていた。更新トークンがあれば受け取り直して 1 回だけやり直す
+    auth.forgetAccess();
+    const fresh = await auth.silentToken().catch(() => null);
+    if (fresh && fresh !== token) res = await fetch(url, { headers: { Authorization: `Bearer ${fresh}` } });
+  }
   if (res.ok) return res;
 
   // 生のエラー本文をそのまま出すと、肝心の対処先 URL が途中で切れて読めない。
@@ -991,6 +1014,7 @@ async function checkUpload(res) {
   } catch {
     /* JSON でないこともある */
   }
+  if (res.status === 401) auth.forgetAccess();
   if (res.status === 401 || res.status === 403) {
     throw new Error(
       '書き込みの権限がありません。設定から「Google と連携する」を押し直して、追加の許可を与えてください。'
@@ -1660,6 +1684,9 @@ $('noteQ').addEventListener('input', (e) => {
 function openSettings() {
   $('originHint').textContent = location.origin;
   $('clientId').value = LS.clientId;
+  $('clientSecret').value = LS.clientSecret;
+  $('redirectHint').textContent = REDIRECT_URI;
+  renderAuthMode();
   $('apiKey').value = LS.apiKey;
   $('mobileModel').value = LS.model;
   $('videoDetail').value = LS.videoDetail;
@@ -1675,9 +1702,19 @@ function openSettings() {
 
 $('openSettings').addEventListener('click', openSettings);
 
+function renderAuthMode() {
+  $('authMode').textContent = auth.hasRefreshToken()
+    ? '今の状態: 連携を覚えています（開くたびの認証は要りません）'
+    : LS.clientSecret
+      ? '今の状態: シークレットは保存済み。「Google と連携する」を 1 回押すと、次から認証が要らなくなります'
+      : '今の状態: 1 時間ごとに認証が要ります（シークレットを入れると要らなくなります）';
+}
+
 $('saveClientId').addEventListener('click', () => {
   LS.clientId = $('clientId').value.trim();
+  LS.clientSecret = $('clientSecret').value.trim();
   tokenClient = null; // 作り直させる
+  renderAuthMode();
   setStatus($('authStatus'), '保存しました。「Google と連携する」を押してください。');
 });
 
@@ -1706,7 +1743,15 @@ $('shareMode').addEventListener('change', () => {
 $('signIn').addEventListener('click', async () => {
   try {
     LS.clientId = $('clientId').value.trim();
+    LS.clientSecret = $('clientSecret').value.trim();
     tokenClient = null;
+    if (LS.clientId && LS.clientSecret) {
+      // 最初の 1 回だけ Google の画面へ。許可するとこのページに戻り、更新トークンを保存する
+      setStatus($('authStatus'), 'Google の画面に移ります…');
+      await auth.beginLogin(REDIRECT_URI);
+      return;
+    }
+    auth.forgetAccess();
     await getToken({ interactive: true });
     setStatus($('authStatus'), '連携しました');
     await pullFromDrive();
@@ -1715,12 +1760,9 @@ $('signIn').addEventListener('click', async () => {
   }
 });
 
-$('signOut').addEventListener('click', () => {
-  if (accessToken && window.google?.accounts?.oauth2) {
-    google.accounts.oauth2.revoke(accessToken, () => {});
-  }
-  accessToken = null;
-  tokenExpiresAt = 0;
+$('signOut').addEventListener('click', async () => {
+  await auth.signOut();
+  renderAuthMode();
   setStatus($('authStatus'), '連携を解除しました');
 });
 
@@ -1810,6 +1852,8 @@ $('q').addEventListener('input', (e) => {
 /* ------------------------------------------------------------ 起動 */
 
 (async () => {
+  // Google の許可の画面から戻ってきたときは、URL の ?code= を受け取って消す（共有の判定より先に）
+  const login = await finishLoginFromUrl();
   // 共有シート由来かどうかは、他の処理より先に確かめて URL から消しておく。
   // 消す前に他の非同期処理が走ると、再読み込み扱いで二重に要約しかねない。
   const shared = sharedTarget();
@@ -1853,11 +1897,30 @@ $('q').addEventListener('input', (e) => {
     setStatus($('status'), '設定から OAuth クライアント ID を登録してください');
     return;
   }
+  if (login && !login.ok) {
+    // 連携に失敗した直後に取り込みを始めると、その案内で失敗の理由が上書きされて読めない
+    setStatus($('status'), login.error, true);
+    return;
+  }
   if (navigator.onLine) {
-    // 同意済みなら画面を出さずに取り込める
+    // 保存済みの許可か更新トークンがあれば、画面を出さずに取り込める
     pullFromDrive({ interactive: false });
   }
 })();
+
+async function finishLoginFromUrl() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error')) return null;
+  let r = null;
+  try {
+    r = await auth.completeLogin(location.search, REDIRECT_URI);
+  } catch (e) {
+    r = { ok: false, error: `連携に失敗しました: ${e.message}` };
+  }
+  if (r) history.replaceState(null, '', location.pathname);
+  if (r?.ok) setStatus($('status'), r.gotRefresh ? 'Google と連携しました。次からは開くたびの認証は要りません。' : 'Google と連携しました。');
+  return r;
+}
 
 /* ------------------------------------------------- 新着（未読）の棚 */
 

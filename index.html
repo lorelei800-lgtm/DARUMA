@@ -231,6 +231,14 @@
             承認済みの JavaScript 生成元に、このページの URL
             <code id="originHint"></code> を登録しておいてください。
           </p>
+          <label for="clientSecret">クライアント シークレット（任意）</label>
+          <input id="clientSecret" type="password" spellcheck="false" autocomplete="off" placeholder="GOCSPX-…" />
+          <p class="hint">
+            同じクライアントのシークレットを入れると、連携を覚えておけるので、開くたびの Google の認証が要らなくなります。
+            その場合は「承認済みのリダイレクト URI」に <code id="redirectHint"></code> も登録してください。
+            シークレットはこの端末にだけ保存し、送り先は Google だけです。
+          </p>
+          <p id="authMode" class="hint"></p>
           <div class="row">
             <button id="saveClientId" class="btn">保存</button>
             <button id="signIn" class="btn primary">Google と連携する</button>
