@@ -117,6 +117,9 @@ function buildBody(videoId, { fps } = {}) {
   };
 }
 
+// 内容を理由に断ったときの終了理由。同じ動画なら何度試しても同じで、試すたびに費用がかかる
+const REFUSALS = ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'];
+
 /**
  * SSE の 1 行を解釈する。
  * PC 版と同じ作りにしてある（ストリーム末尾の取りこぼしで要約が切れる問題があったため、
@@ -134,18 +137,21 @@ function parseLine(line) {
   } catch {
     return [{ warning: '応答の一部を解釈できませんでした' }];
   }
-  const cand = json.candidates && json.candidates[0];
-  if (!cand) return [];
-
   const out = [];
   // 使った量（最後の塊に付いてくる）。どれだけ使ったかを画面に出す
   if (json.usageMetadata) out.push({ usage: json.usageMetadata });
+  // 読み込む前に断られたとき。候補（candidates）は付いてこない
+  if (json.promptFeedback?.blockReason) out.push({ refused: json.promptFeedback.blockReason });
+  const cand = json.candidates && json.candidates[0];
+  if (!cand) return out;
+
   const text = (cand.content?.parts || []).map((p) => p.text || '').join('');
   if (text) out.push({ text });
   if (cand.finishReason) {
     // 終了理由（信頼度に使う。reliability.js）
     out.push({ finish: cand.finishReason });
-    if (cand.finishReason !== 'STOP') out.push({ warning: `生成が ${cand.finishReason} で終了しました` });
+    if (REFUSALS.includes(cand.finishReason)) out.push({ refused: cand.finishReason, warning: 'Geminiが、内容を理由に途中で止めました' });
+    else if (cand.finishReason !== 'STOP') out.push({ warning: `生成が ${cand.finishReason} で終了しました` });
   }
   return out;
 }
@@ -186,7 +192,7 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
 
   const decoder = new TextDecoder();
   let buffer = '';
-  // 正常に終わった応答は終了理由を付けてくる。無いまま終わったら途中で切れている
+  // 正常に終わった応答は終了理由（断られたときは、断った理由）を付けてくる。無いまま終わったら途中で切れている
   let sawFinish = false;
 
   for await (const value of res.chunks()) {
@@ -194,19 +200,18 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? ''; // 行の途中は次へ持ち越す
     for (const line of lines) for (const ev of parseLine(line)) {
-      if (ev.finish) sawFinish = true;
+      if (ev.finish || ev.refused) sawFinish = true;
       yield ev;
     }
   }
 
   // ストリームが改行で終わらないことがある。ここで流し込まないと要約の末尾が消える。
   buffer += decoder.decode();
-  let finished = false;
   for (const line of buffer.split('\n')) for (const ev of parseLine(line)) {
-    if (ev.finish) finished = true;
+    if (ev.finish || ev.refused) sawFinish = true;
     yield ev;
   }
-  if (!finished && !sawFinish) yield { cut: true, warning: '応答が途中で切れた可能性があります' };
+  if (!sawFinish) yield { cut: true, warning: '応答が途中で切れた可能性があります' };
 }
 
 /* ------------------------------------------------------------ 付随情報 */

@@ -820,7 +820,18 @@ function renderDetail(r) {
     const note = el('div', 'stopped');
     note.appendChild(el('p', null, r.error));
     if (r.quick) note.appendChild(el('p', 'sub', '書けた所までを出しています。'));
-    if (LS.apiKey && r.source === 'video-native') {
+    if (r.refused) {
+      // 何度試しても同じなので「もう一度」は出さない（試すたびに費用がかかる）
+      note.appendChild(el('p', 'sub', 'スマホで何度試しても同じです。PCは字幕を読むので、要約できることがあります。'));
+      if (LS.clientId) {
+        const ask = el('button', 'btn', 'PCに頼む');
+        ask.addEventListener('click', () => {
+          ask.disabled = true;
+          requestOnPc(r.videoId, r);
+        });
+        note.appendChild(ask);
+      }
+    } else if (LS.apiKey && r.source === 'video-native') {
       const again = el('button', 'btn', 'もう一度要約する');
       again.addEventListener('click', () => runSummarize(r.videoId));
       note.appendChild(again);
@@ -1529,8 +1540,10 @@ async function runSummarize(input) {
   });
 
   try {
+    let refused = false;
     for await (const ev of streamSummary({ apiKey: LS.apiKey, model: LS.model, videoId, fps: VIDEO_FPS[LS.videoDetail], signal: ctl.signal })) {
       if (ev.finish) rec.gen = { quick: { ...(rec.gen?.quick || {}), finish: ev.finish, tries: 1 } };
+      if (ev.refused) refused = true;
       if (ev.cut) rec.gen = { quick: { ...(rec.gen?.quick || {}), cut: true, tries: 1 } };
       if (ev.usage) {
         rec.tokensIn = ev.usage.promptTokenCount || rec.tokensIn || 0;
@@ -1555,7 +1568,8 @@ async function runSummarize(input) {
     rec.headline = firstBullet(rec.quick);
     rec.updatedAt = Date.now();
     if (!rec.quick.trim()) {
-      rec.error = '要約が空でした。もう一度お試しください。';
+      rec.error = refused ? 'この動画は、Geminiが読み込みを断りました。' : '要約が空でした。もう一度お試しください。';
+      rec.refused = refused;
       rec.status = 'error';
     }
   } catch (e) {
