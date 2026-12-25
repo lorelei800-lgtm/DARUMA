@@ -301,6 +301,12 @@ html, body {
 
 .empty { padding: 60px 24px; text-align: center; color: var(--muted); font-size: 14px; }
 
+/* 途中で止まった・できなかった要約の知らせ。この下に、書けた所までの本文が続く */
+.stopped { margin: 0 0 18px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); font-size: 14px; }
+.stopped p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.stopped .sub { color: var(--muted); font-size: 12.5px; }
+.stopped > :last-child { margin-bottom: 0; }
+
 /* --------------------------------------------------------- 詳細 */
 
 .detail-body {

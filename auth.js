@@ -12,6 +12,8 @@
  * fetch と保存先を差し替えられるようにしてあるのは、テストのため。
  */
 
+import { fetchWithin, LIMITS } from './net.js';
+
 export const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 export const REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
@@ -52,7 +54,7 @@ export async function pkceChallenge(verifier, cryptoImpl = globalThis.crypto) {
 
 export function createAuth({
   storage = globalThis.localStorage,
-  fetchImpl = (...a) => globalThis.fetch(...a),
+  fetchImpl = (url, init) => fetchWithin(url, init, { first: LIMITS.auth }),
   cryptoImpl = globalThis.crypto,
   now = () => Date.now(),
   getClientId,

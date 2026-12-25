@@ -5,16 +5,19 @@
  *   1. 読む: 拡張機能（PC） → Drive デスクトップ版の同期フォルダ → Drive クラウド
  *        → この PWA が Drive API で daruma-archive.json を読む → 端末にキャッシュ
  *   2. 作る: YouTube アプリの共有 → この PWA → Gemini に動画URLを直接渡す
- *        → 結果は端末内（IndexedDB）に置く
+ *        → 結果は端末内（IndexedDB）に置き、daruma-mobile.json として Drive にも上げる（PC が取り込む）
  *
  * サーバーは持たない。このページは静的ファイルで、Drive も Gemini も
  * ブラウザから直接叩く（どこかのサーバーを経由しない）。
  *
- * 2 で作った分は端末内に留まり、Drive へは書き戻していない。
- * 同じファイルを PC と両方から書くと衝突するため、その設計は別途行う。
+ * 同じファイルを PC と両方から書くと衝突するので、1つのファイルの書き手は片方だけにしてある。
+ * この端末で変えたものは、まず端末に書き、送信待ち（outbox.js）に入れてから Drive に送る。
+ * 通信は必ず net.js の fetchWithin を通す（返事が来ないまま止まらないように）。
  */
 
 import { createAuth } from './auth.js';
+import { fetchWithin, isNetError, netError, LIMITS } from './net.js';
+import { createOutbox } from './outbox.js';
 import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
 import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
@@ -137,8 +140,34 @@ const idb = {
     return new Promise((resolve, reject) => {
       const r = indexedDB.open('daruma-pwa', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('kv');
-      r.onsuccess = () => resolve((this.db = r.result));
+      r.onsuccess = () => {
+        this.db = r.result;
+        this.db.onclose = () => (this.db = null); // 端末の都合で切れることがある。次に使うときに開き直す
+        resolve(this.db);
+      };
       r.onerror = () => reject(r.error);
+    });
+  },
+  /** いくつかをまとめて読む。1つでも読めなければ失敗にする（「無い」と「読めなかった」を取り違えないため） */
+  async getAll(keys) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readonly');
+      const got = keys.map((k) => [k, tx.objectStore('kv').get(k)]);
+      tx.oncomplete = () => resolve(Object.fromEntries(got.map(([k, g]) => [k, g.result])));
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  },
+  /** いくつかをまとめて書く。全部書けるか、1つも書かないか */
+  async setAll(values) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      for (const [k, v] of Object.entries(values)) tx.objectStore('kv').put(v, k);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   },
   async get(key) {
@@ -156,9 +185,89 @@ const idb = {
       tx.objectStore('kv').put(value, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   },
 };
+
+/* ------------------------------------------- 端末の記録と、送信待ち */
+
+/*
+ * この端末にしか無いもの（要約・PC への頼みごと・ノート・消した要約の控え）は、
+ * 起動のときにまとめて読み、変えたら saveLocal で書き、sendChanges で Drive に送る。
+ *
+ * 起動のときに読めなかったら、その回は何も書かず、送りもしない。読めなかっただけなのに
+ * 「1件も無い」とみなして書くと、端末の分も Drive の分も消してしまう。
+ */
+const LOCAL_KEYS = ['mobile', 'requests', 'mobileNotes', 'deletes', 'outbox', 'readState'];
+const WHEN_ONLINE = '電波が戻ったら送ります';
+const LOCAL_BROKEN = '端末の記録を読めませんでした。アプリを開き直してください。読めるまで、この端末での変更は受け付けません';
+let localOk = false; // 起動のときに読めたか
+let notSentWhy = ''; // 送信待ちを送れなかったわけ（送れたら空）
+const outbox = createOutbox({ upload: (how) => uploadMobile(how), save: () => idb.set('outbox', outbox.record()).catch(() => {}) });
+
+async function readLocal() {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const got = await idb.getAll(LOCAL_KEYS);
+      localOk = true;
+      return got;
+    } catch {
+      idb.db = null; // 開き直して、もう1回だけ試す
+    }
+  }
+  return {};
+}
+
+/** この端末での変更を受け付けられるか。だめなら、わけを画面に出す */
+function canChange() {
+  if (!localOk) setStatus($('status'), LOCAL_BROKEN, true);
+  return localOk;
+}
+
+/**
+ * 端末の記録を書く。書けなければ、わけを画面に出して false。
+ * tell: PC にも伝えるもの。送信待ちの番号を、同じ取引で進める（片方だけ残ると送り忘れる）。
+ */
+async function saveLocal(values, { tell = true } = {}) {
+  if (!localOk) return false;
+  if (tell) {
+    const n = outbox.change();
+    // それぞれが送れたかを画面に出すため、どの変更で入ったかを付けておく
+    for (const x of [...mobileRequests, ...mobileNotes]) x.rev ??= n;
+  }
+  try {
+    await idb.setAll({ ...values, outbox: outbox.record() });
+    return true;
+  } catch (e) {
+    setStatus($('status'), `端末に保存できませんでした。空き容量を確かめてください（${e?.name || '原因不明'}）`, true);
+    return false;
+  }
+}
+
+/**
+ * 送信待ちを Drive に送る。返り値は { sent } か { sent: false, why, later }。
+ * 送れなくても待ちに残っていて、電波が戻ったとき・開いたとき・取り込むときと、画面を見ている間は1分おきに送り直す。
+ *   later: 待っていれば送れる（電波・混み合い）   それ以外は、利用者が直す必要がある（連携が切れた等）
+ */
+async function sendChanges(how) {
+  if (!LS.clientId) return { sent: false, why: '', later: true }; // 送る先が無い（連携していない）
+  const turn = outbox.flush(how);
+  renderRequests();
+  try {
+    await turn;
+    notSentWhy = '';
+    return { sent: true };
+  } catch (e) {
+    const later = !navigator.onLine || isNetError(e);
+    notSentWhy = !navigator.onLine ? WHEN_ONLINE : later ? '1分おきに送り直します' : e.message;
+    watchDrive();
+    return { sent: false, why: notSentWhy, later };
+  } finally {
+    renderRequests();
+    if (!$('notesView').hidden) renderNotes();
+  }
+}
 
 /* ------------------------------------------------------------ 共通 */
 
@@ -218,6 +327,14 @@ function setStatus(node, text, isErr = false) {
   a.textContent = url;
   node.appendChild(a);
   node.appendChild(document.createTextNode(text.slice(at + url.length)));
+}
+
+/** しばらくしたら上の知らせを消す。その間に別の知らせが出ていたら、消さない */
+function fadeStatus(ms) {
+  const shown = $('status').textContent;
+  setTimeout(() => {
+    if ($('status').textContent === shown) setStatus($('status'), '');
+  }, ms);
 }
 
 /* ------------------------------------------------------- markdown */
@@ -426,13 +543,13 @@ function buildRow(r) {
       r.channel,
       fmtDur(r.durationSec),
       working ? '要約中…' : fmtDate(summarizedAt(r)),
-      r.error ? '失敗' : null,
+      r.error ? (r.quick ? '途中まで' : r.error === CANCELLED ? '中止' : '失敗') : null,
       r.deep ? '深掘り済' : null,
     ].filter(Boolean)) {
       meta.appendChild(el('span', null, bit));
     }
-    // 信頼度が低いものだけ一覧にも出す（A は普通なので出さない）
-    if (!working && (r.quick || r.deep)) {
+    // 信頼度が低いものだけ一覧にも出す（A は普通なので出さない）。途中で止まったものは、そもそも計れない
+    if (!working && !r.error && (r.quick || r.deep)) {
       const rel = relOf(r);
       if (rel.grade !== 'A') meta.appendChild(el('span', `rel-${rel.grade}`, gradeLabel(rel)));
     }
@@ -649,7 +766,7 @@ function renderDetail(r) {
     chips.appendChild(el('span', 'chip', bit));
   }
   // 信頼度（reliability.js）。B・C なら理由も 1 行で出す。印を押すと理由を全部出す
-  if ((r.quick || r.deep) && !['starting', 'streaming'].includes(r.status)) {
+  if ((r.quick || r.deep) && !r.error && !['starting', 'streaming'].includes(r.status)) {
     const t = detailTier === 'deep' && r.deep ? 'deep' : 'quick';
     const rel = relOf(r, t);
     const chip = el('span', `chip rel rel-${rel.grade}`, gradeLabel(rel));
@@ -688,11 +805,27 @@ function renderDetail(r) {
     const del = el('button', 'btn del', '削除');
     del.addEventListener('click', () => deleteSummary(r));
     bar.appendChild(del);
+  } else if (running?.videoId === r.videoId) {
+    const stop = el('button', 'btn', '中止');
+    const { ctl } = running;
+    stop.addEventListener('click', () => {
+      stop.disabled = true;
+      ctl.abort();
+    });
+    bar.appendChild(stop);
   }
   box.appendChild(bar);
 
   if (r.error) {
-    box.appendChild(el('div', 'empty', r.error));
+    const note = el('div', 'stopped');
+    note.appendChild(el('p', null, r.error));
+    if (r.quick) note.appendChild(el('p', 'sub', '書けた所までを出しています。'));
+    if (LS.apiKey && r.source === 'video-native') {
+      const again = el('button', 'btn', 'もう一度要約する');
+      again.addEventListener('click', () => runSummarize(r.videoId));
+      note.appendChild(again);
+    }
+    box.appendChild(note);
   }
 
   const text = detailTier === 'deep' ? r.deep || r.quick : r.quick || r.deep;
@@ -818,12 +951,13 @@ async function getToken({ interactive = false } = {}) {
 /* ------------------------------------------------------------ Drive */
 
 async function driveFetch(url, token) {
-  let res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const get = (t) => fetchWithin(url, { headers: { Authorization: `Bearer ${t}` } }, { first: LIMITS.drive });
+  let res = await get(token);
   if (res.status === 401) {
     // 保存していた許可が先に無効になっていた。更新トークンがあれば受け取り直して 1 回だけやり直す
     auth.forgetAccess();
     const fresh = await auth.silentToken().catch(() => null);
-    if (fresh && fresh !== token) res = await fetch(url, { headers: { Authorization: `Bearer ${fresh}` } });
+    if (fresh && fresh !== token) res = await get(fresh);
   }
   if (res.ok) return res;
 
@@ -853,10 +987,12 @@ async function driveFetch(url, token) {
   if (res.status === 403) {
     throw new Error(`Drive へのアクセスが拒否されました (403)。${msg.slice(0, 220)}`);
   }
-  throw new Error(`Drive エラー ${res.status}。${msg.slice(0, 220)}`);
+  throw driveError(res.status, `Drive エラー ${res.status}。${msg.slice(0, 220)}`);
 }
 
-/** Drive から名前で JSON を1つ取得する。見つからなければ null。 */
+/** 混み合っているだけなら、あとでやり直せる印を付ける */
+const driveError = (status, message) => (status === 429 || status >= 500 ? netError('BUSY', message) : new Error(message));
+
 /** 名前でファイルを1つ探す。見つからなければ null。 */
 async function findDriveFile(token, name, fields = 'id,name,modifiedTime') {
   const q = encodeURIComponent(`name = '${name}' and trashed = false`);
@@ -933,10 +1069,19 @@ async function loadCachedArchive() {
   return assembleMonths(a, parts);
 }
 
+/*
+ * その月のファイルが、目次と同じ時点のものか。
+ * PC は月のファイルと目次を続けて書くが、Drive に届く順は決まっていない。小さい目次が先に届くことが多く、
+ * そのとき Drive にある月のファイルは、まだ古い。両方に、件数と「中身が最後に変わった時刻」が入っているので比べる。
+ */
+const sameAsIndex = (m, data) =>
+  !!data && (m.count === undefined || (data.items || []).length === m.count) && (!m.updatedAt || !data.generatedAt || data.generatedAt === m.updatedAt);
+
 /**
  * Drive の要約を取り込む。変わっていなければ落とさない。
- * 戻り値: { missing } / { unchanged } / { data, save, downloaded }。
+ * 戻り値: { missing } / { unchanged } / { data, save, downloaded, waiting }。
  * save は画面に出す前に呼ぶ（端末に覚えてから「取り込み済み」とする）。
+ * waiting は、目次に載っているのに、まだ Drive に届いていない（古いまま・読めないままの）月の数。
  */
 async function fetchArchiveFromDrive(token, { force = false } = {}) {
   const idx = await findDriveFile(token, INDEX_FILE, 'id,name,parents,md5Checksum,modifiedTime');
@@ -955,40 +1100,47 @@ async function fetchArchiveFromDrive(token, { force = false } = {}) {
   const stamp = driveStamp(idx);
   if (!force && localStorage.getItem(pulledKey(INDEX_FILE)) === stamp) return { unchanged: true };
   const index = await (await driveFetch(`https://www.googleapis.com/drive/v3/files/${idx.id}?alt=media`, token)).json();
-  const months = (index.months || []).map((m) => m.file).filter((f) => MONTH_FILE.test(f || ''));
+  const list = (index.months || []).filter((m) => MONTH_FILE.test(m?.file || ''));
+  const months = list.map((m) => m.file);
   const listing = await listDriveFolder(token, idx.parents?.[0]);
 
   const parts = [];
   let downloaded = 0;
-  let missing = 0;
-  for (const name of months) {
+  let waiting = 0;
+  for (const m of list) {
+    const name = m.file;
     const f = listing.get(name) || (await findDriveFile(token, name, 'id,name,md5Checksum,modifiedTime'));
-    if (!f) {
-      // 目次は Drive に届いたが、月のファイルがまだ届いていない（PC からの送信の途中）
-      missing++;
-      parts.push(await idb.get(monthCacheKey(name)).catch(() => null));
-      continue;
+    const mine = await idb.get(monthCacheKey(name)).catch(() => null); // 前に取り込んだ分
+    const fstamp = f && driveStamp(f);
+    let data = f && localStorage.getItem(pulledKey(name)) === fstamp ? mine : null;
+    if (f && !data) {
+      const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`, token);
+      try {
+        data = await res.json();
+      } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e; // 読めない形なのは、書き込みの途中か壊れているとき。ほかの月は出す
+      }
+      if (data) {
+        await idb.set(monthCacheKey(name), data);
+        localStorage.setItem(pulledKey(name), fstamp);
+        downloaded++;
+      }
     }
-    const fstamp = driveStamp(f);
-    let data = localStorage.getItem(pulledKey(name)) === fstamp ? await idb.get(monthCacheKey(name)).catch(() => null) : null;
-    if (!data) {
-      data = await (await driveFetch(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`, token)).json();
-      await idb.set(monthCacheKey(name), data);
-      localStorage.setItem(pulledKey(name), fstamp);
-      downloaded++;
-    }
-    parts.push(data);
+    // まだ無い・読めない・目次より古い（PC からの送信の途中）。届くまでは、手元の分を出しておく
+    if (!sameAsIndex(m, data)) waiting++;
+    parts.push(data || mine);
   }
   // requests: PC が書く「頼みごとの状態」（PC に頼む、v0.20.0〜）
   const meta = { version: 2, generatedAt: index.generatedAt || 0, count: index.count || 0, months, requests: index.requests || {}, deleted: index.deleted || {} };
   return {
     data: assembleMonths(meta, parts),
     downloaded,
+    waiting,
     save: async () => {
       await idb.set('archive', meta);
       cacheIncomplete = parts.some((p) => !p);
-      // 欠けた月があるときは目次を「取り込み済み」にしない。次の取り込みでまた見に行く。
-      if (!missing) localStorage.setItem(pulledKey(INDEX_FILE), stamp);
+      // まだ届いていない月があるときは目次を「取り込み済み」にしない。次の取り込みでまた見に行く。
+      if (!waiting) localStorage.setItem(pulledKey(INDEX_FILE), stamp);
     },
   };
 }
@@ -1007,7 +1159,7 @@ async function fetchArchiveFromDrive(token, { force = false } = {}) {
  * 権限不足は「再連携すれば直る」ことが分からないと詰むので、必ずそう伝える。
  */
 async function checkUpload(res) {
-  if (res.ok) return;
+  if (res.ok) return res.text().catch(() => {}); // 200 が返れば届いている。残りは読み捨てる
   let msg = '';
   try {
     msg = (await res.json())?.error?.message || '';
@@ -1020,15 +1172,29 @@ async function checkUpload(res) {
       '書き込みの権限がありません。設定から「Google と連携する」を押し直して、追加の許可を与えてください。'
     );
   }
-  throw new Error(`Drive への書き込みに失敗 (${res.status}) ${msg.slice(0, 160)}`);
+  throw driveError(res.status, `Drive への書き込みに失敗 (${res.status}) ${msg.slice(0, 160)}`);
 }
 
-async function pushMobileToDrive({ force = false } = {}) {
-  // 頼みごとを全部取り消したときなどは、空でも書く（PC が古い頼みごとを見続けないように）
-  if (!force && !mobileItems.length && !mobileRequests.length && !mobileNotes.length && !mobileDeletes.length) return null;
-  if (!LS.clientId) return null; // Google 連携そのものが未設定。要約は端末に残る。
-  const token = await getToken({ interactive: false });
+/*
+ * 呼ぶのは送信待ち（outbox）だけ。送りたいときは sendChanges を使う。
+ *   quiet: 裏で送るとき。Google の画面を出さずに済む許可だけを使う（圏外のときも同じ。画面は開けない）
+ *   taken: 中身を作った瞬間に呼ぶ（どの変更までが入ったかを、送信待ちが控える）
+ */
+async function uploadMobile({ token, quiet = false, taken }) {
+  token = token || (quiet || !navigator.onLine ? await auth.silentToken() : await getToken({ interactive: false }));
+  if (!token) throw netError('NO_TOKEN', 'Google の許可が切れています。⟳ を押すと受け取り直します');
 
+  const existing = await findDriveFile(token, MOBILE_FILE, 'id,name');
+  // 初回。PC が読んでいるフォルダと同じ場所に作る。
+  const archive = existing ? null : (await findDriveFile(token, INDEX_FILE, 'id,parents')) || (await findDriveFile(token, DATA_FILE, 'id,parents'));
+  token = auth.cachedToken() || token; // 上の問い合わせの間に、許可を受け取り直していることがある
+
+  const send = async (method, url, type, body) =>
+    // 送る時間の分も待つ（1秒に20KBしか送れない回線でも足りるように）
+    checkUpload(await fetchWithin(url, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': type }, body }, { first: LIMITS.drive + body.length / 7 }));
+
+  // ここで中身を作る（待っている間に変えた分も入る）
+  taken();
   const payload = JSON.stringify({
     version: 1,
     generatedAt: Date.now(),
@@ -1039,28 +1205,16 @@ async function pushMobileToDrive({ force = false } = {}) {
     // PC に頼んだ動画（PC の拡張機能が数分おきに見て要約する）
     requests: mobileRequests.map(({ videoId, title, channel, at }) => ({ videoId, title, channel, at })),
     // この端末で作ったノート（PC が取り込む）
-    notes: mobileNotes,
+    notes: mobileNotes.map(({ rev, ...n }) => n),
     // この端末で消した要約（PC が当てて、Drive からも消す）
     deletes: mobileDeletes,
   });
 
-  const existing = await findDriveFile(token, MOBILE_FILE, 'id,name');
   if (existing) {
     // 中身だけ差し替える。作り直すと ID が変わり、PC 側で重複して見える。
-    const res = await fetch(
-      `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=media`,
-      {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: payload,
-      }
-    );
-    await checkUpload(res);
-    return 'updated';
+    return send('PATCH', `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=media`, 'application/json', payload);
   }
 
-  // 初回。PC が読んでいるフォルダと同じ場所に作る。
-  const archive = (await findDriveFile(token, INDEX_FILE, 'id,parents')) || (await findDriveFile(token, DATA_FILE, 'id,parents'));
   const parents = archive?.parents || [];
   const boundary = 'daruma' + Math.random().toString(36).slice(2);
   const meta = { name: MOBILE_FILE, mimeType: 'application/json', ...(parents.length ? { parents } : {}) };
@@ -1069,13 +1223,24 @@ async function pushMobileToDrive({ force = false } = {}) {
     `--${boundary}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n` +
     `--${boundary}--`;
 
-  const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body,
-  });
-  await checkUpload(res);
-  return parents.length ? 'created' : 'created-in-root';
+  return send('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', `multipart/related; boundary=${boundary}`, body);
+}
+
+// 目次だけ先に届いているとき、残りが届くころに見に行く（画面を見ているときだけ。10分ほどであきらめる）
+const RECHECK_MS = 60_000;
+const RECHECK_MAX = 10;
+let recheckTimer = 0;
+let rechecks = 0;
+function recheckLater(waiting) {
+  clearTimeout(recheckTimer);
+  if (!waiting) rechecks = 0;
+  else if (rechecks < RECHECK_MAX) {
+    rechecks++;
+    recheckTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) pullFromDrive({ quiet: true });
+      else lastPullAt = 0; // 次に画面へ戻ったとき、すぐ見に行く
+    }, RECHECK_MS);
+  }
 }
 
 async function pullFromDrive({ interactive = false, quiet = false } = {}) {
@@ -1084,7 +1249,12 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
   btn.classList.add('spin');
   if (!quiet) setStatus($('status'), 'Drive から取り込んでいます…');
   try {
-    const token = await getToken({ interactive });
+    // 裏で見に行くとき（quiet）は、Google の画面を出さない。出さずに済む許可が無ければ、次に ⟳ を押すまで待つ
+    const token = quiet ? await auth.silentToken().catch(() => null) : await getToken({ interactive });
+    if (!token) return void (await sendChanges({ quiet: true })); // 送信待ちがあれば、送れないわけを頼みごとの欄に出す
+
+    // この端末で変えたものを先に送る。送れなくても、取り込みは続ける
+    const push = await sendChanges({ token });
 
     // 手元に何も無い・欠けているときは、指紋が同じでも必ず見に行く（端末のデータを消した後など）。
     const arch = await fetchArchiveFromDrive(token, { force: !driveItems.length || cacheIncomplete });
@@ -1096,6 +1266,7 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
       await arch.save();
       applyData(arch.data);
     }
+    recheckLater(arch.waiting);
 
     // ノートは無くてもエラーにしない（要約より後から使い始める機能なので）
     try {
@@ -1108,10 +1279,7 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
         const before = mobileNotes.length;
         const pcIds = new Set(notesData.map((n) => n.id));
         mobileNotes = mobileNotes.filter((n) => !pcIds.has(n.id));
-        if (mobileNotes.length !== before) {
-          await idb.set('mobileNotes', mobileNotes).catch(() => {});
-          pushMobileToDrive({ force: true }).catch(() => {});
-        }
+        if (mobileNotes.length !== before && (await saveLocal({ mobileNotes }))) sendChanges({ token });
       }
     } catch (_) {
       /* ノート取得の失敗は要約の取り込みを妨げない */
@@ -1137,10 +1305,13 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
           ? `新着 ${fresh} 件が届きました`
           : arch.unchanged
             ? `最新です（${items.length} 件・${fmtDate(generatedAt)} 時点）`
-            : `${items.length} 件を取り込みました（${fmtDate(generatedAt)} 時点）`
+            : `${items.length} 件を取り込みました（${fmtDate(generatedAt)} 時点）${arch.waiting ? '。まだDriveに届いていない要約があります。少し待つと出ます' : ''}`
       );
-      setTimeout(() => setStatus($('status'), ''), fresh > 0 ? 8000 : 4000);
+      fadeStatus(fresh > 0 || arch.waiting ? 8000 : 4000);
     }
+    // 利用者が直さないと送れないとき（連携が切れた等）は、取り込みの結果より先に知らせる
+    if (!quiet && !push.sent && !push.later) setStatus($('status'), `PCへ送れていないものがあります: ${push.why}`, true);
+    if (!quiet) canChange();
     await settleRequests();
   } catch (e) {
     if (!quiet) setStatus($('status'), e.message, true);
@@ -1167,6 +1338,7 @@ function recomputeItems() {
   for (const r of mobileItems) {
     if (isDeleted(r)) continue;
     const cur = map.get(r.videoId);
+    if (cur && r.status === 'error' && (cur.quick || cur.deep)) continue; // 途中で止まったものより、読める要約
     if (!cur || (r.updatedAt || 0) >= (cur.updatedAt || 0)) map.set(r.videoId, r);
   }
   // 要約した日の新しい順（質問しただけの古い動画が先頭に来ないように）
@@ -1222,11 +1394,9 @@ function applyData(data) {
 
 /* ------------------------------------------------- スマホ側での要約 */
 
-let summarizing = false;
-
-async function saveMobileItems() {
-  await idb.set('mobile', mobileItems).catch(() => {});
-}
+const CANCELLED = '中止しました';
+let running = null; // いま要約している動画 { videoId, ctl }
+const SAVE_EVERY_MS = 5000;
 
 function upsertMobile(rec) {
   const i = mobileItems.findIndex((x) => x.videoId === rec.videoId);
@@ -1244,17 +1414,19 @@ async function runSummarize(input) {
     setStatus($('status'), 'YouTube の動画URLとして読み取れませんでした', true);
     return;
   }
-  if (summarizing) {
-    setStatus($('status'), '別の要約を実行中です。終わるまでお待ちください', true);
+  if (running) {
+    setStatus($('status'), '別の要約を実行中です。終わるまで待つか、その動画を開いて「中止」を押してください', true);
     return;
   }
+  if (!canChange()) return;
   if (!LS.apiKey) {
     setStatus($('status'), '設定から Gemini API キーを登録してください', true);
     openSettings();
     return;
   }
 
-  summarizing = true;
+  const ctl = new AbortController();
+  running = { videoId, ctl };
   closeOverlay();
 
   // 先に器を作って画面に出す。待たされている間、何が起きているか見えるようにする。
@@ -1275,6 +1447,9 @@ async function runSummarize(input) {
   upsertMobile(rec);
   recomputeItems();
   openDetail(rec);
+  // 始めた時に書いておく。途中で閉じても、頼んだことと、書けた所までが残る（次に開いたとき「途中で止まりました」と出す）
+  saveLocal({ mobile: mobileItems }, { tell: false });
+  let savedAt = Date.now();
 
   // タイトルは要約に必須ではないので、取れなくても止めない。
   fetchOEmbed(videoId).then((meta) => {
@@ -1286,7 +1461,7 @@ async function runSummarize(input) {
   });
 
   try {
-    for await (const ev of streamSummary({ apiKey: LS.apiKey, model: LS.model, videoId, fps: VIDEO_FPS[LS.videoDetail] })) {
+    for await (const ev of streamSummary({ apiKey: LS.apiKey, model: LS.model, videoId, fps: VIDEO_FPS[LS.videoDetail], signal: ctl.signal })) {
       if (ev.finish) rec.gen = { quick: { ...(rec.gen?.quick || {}), finish: ev.finish, tries: 1 } };
       if (ev.cut) rec.gen = { quick: { ...(rec.gen?.quick || {}), cut: true, tries: 1 } };
       if (ev.usage) {
@@ -1300,6 +1475,10 @@ async function runSummarize(input) {
         }
         rec.quick += ev.text;
         updateStreamBody(rec);
+        if (Date.now() - savedAt >= SAVE_EVERY_MS) {
+          savedAt = Date.now();
+          saveLocal({ mobile: mobileItems }, { tell: false });
+        }
       }
       if (ev.warning) setStatus($('status'), ev.warning, true);
     }
@@ -1313,30 +1492,25 @@ async function runSummarize(input) {
     }
   } catch (e) {
     rec.status = 'error';
-    rec.error = e.message;
-  } finally {
-    summarizing = false;
-    hayCache.delete(rec); // 本文が入ったので、検索用の文字列を作り直させる
-    upsertMobile(rec);
-    await saveMobileItems();
-    recomputeItems();
-    if (selectedId === videoId) renderDetail(rec);
+    rec.error = ctl.signal.aborted ? CANCELLED : e.message;
   }
+  running = null;
+  hayCache.delete(rec); // 本文が入ったので、検索用の文字列を作り直させる
+  upsertMobile(rec);
+  const done = rec.status === 'done';
+  // PC にも頼んでいたら、それは取り消す（スマホで出来たので）
+  if (done) mobileRequests = mobileRequests.filter((x) => x.videoId !== videoId);
+  const saved = await saveLocal({ mobile: mobileItems, requests: mobileRequests }, { tell: done }); // 書きかけは PC に伝えない
+  recomputeItems();
+  renderRequests();
+  if (selectedId === videoId) renderDetail(rec);
+  if (!done || !LS.clientId) return;
 
-  // 端末に保存できた後で PC へ送る。ここが失敗しても要約は手元に残っているので、
-  // 要約そのものを失敗扱いにはしない。
-  if (rec.status === 'done') {
-    // PC にも頼んでいたら、それは取り消す（スマホで出来たので）
-    mobileRequests = mobileRequests.filter((x) => x.videoId !== videoId);
-    await saveRequests();
-    renderRequests();
-    try {
-      await pushMobileToDrive({ force: true });
-      setStatus($('status'), `PC にも送りました${rec.tokensIn ? `（この要約で読んだ量: ${fmtTokens(rec.tokensIn)} トークン）` : ''}`);
-    } catch (e) {
-      setStatus($('status'), `PC への送信は失敗しました（要約は端末に保存済み）: ${e.message}`, true);
-    }
-  }
+  // 送れなくても要約は端末に残っているので、要約そのものを失敗扱いにはしない
+  const r = await sendChanges();
+  if (!saved) return; // 端末に書けなかった、という知らせを消さない
+  if (r.sent) setStatus($('status'), `PC にも送りました${rec.tokensIn ? `（この要約で読んだ量: ${fmtTokens(rec.tokensIn)} トークン）` : ''}`);
+  else setStatus($('status'), `要約はこの端末に保存しました。PCへは、${r.later ? r.why : `まだ送れていません: ${r.why}`}`, !r.later);
 }
 
 $('summarizeBtn').addEventListener('click', () => {
@@ -1373,10 +1547,6 @@ const fmtTokens = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(
 const REQ_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 let reqTimer = null;
 
-async function saveRequests() {
-  await idb.set('requests', mobileRequests).catch(() => {});
-}
-
 const hasSummary = (videoId) =>
   driveItems.some((r) => r.videoId === videoId && (r.quick || r.deep)) ||
   mobileItems.some((r) => r.videoId === videoId && r.status === 'done' && r.quick);
@@ -1386,10 +1556,7 @@ async function settleRequests() {
   const now = Date.now();
   const before = mobileRequests.length;
   mobileRequests = mobileRequests.filter((r) => now - (r.at || 0) < REQ_MAX_AGE_MS && !hasSummary(r.videoId));
-  if (mobileRequests.length !== before) {
-    await saveRequests();
-    pushMobileToDrive({ force: true }).catch(() => {});
-  }
+  if (mobileRequests.length !== before && (await saveLocal({ requests: mobileRequests }))) sendChanges({ quiet: true });
   renderRequests();
 }
 
@@ -1399,46 +1566,50 @@ async function requestOnPc(videoId, meta = null) {
     openSettings();
     return;
   }
+  if (!canChange()) return;
   const cur = mobileRequests.find((r) => r.videoId === videoId);
   const rec = { videoId, title: meta?.title || cur?.title || '', channel: meta?.channel || cur?.channel || '', at: Date.now() };
   mobileRequests = [rec, ...mobileRequests.filter((r) => r.videoId !== videoId)];
-  await saveRequests();
+  const saved = await saveLocal({ requests: mobileRequests });
   renderRequests();
   if (!rec.title) {
-    fetchOEmbed(videoId).then(async (m) => {
+    fetchOEmbed(videoId).then((m) => {
       if (!m) return;
       rec.title = m.title;
       rec.channel = m.channel;
-      await saveRequests();
+      saveLocal({ requests: mobileRequests }, { tell: false }); // 題名は PC も自分で調べるので、送り直さない
       renderRequests();
     });
   }
-  try {
-    await pushMobileToDrive({ force: true });
-    setStatus($('status'), 'PC に頼みました。PC の Chrome が開いていれば、数分で要約が届きます');
-  } catch (e) {
-    setStatus($('status'), `PC に頼めませんでした: ${e.message}`, true);
-  }
-  watchRequests();
+  const r = await sendChanges();
+  watchDrive();
+  if (r.sent) setStatus($('status'), 'PC に頼みました。PC の Chrome が開いていれば、数分で要約が届きます');
+  else if (saved) setStatus($('status'), r.later ? `まだPCに送れていません。${r.why}` : `まだPCに送れていません: ${r.why}`, !r.later);
 }
 
 async function cancelRequest(videoId) {
+  if (!canChange()) return;
   mobileRequests = mobileRequests.filter((r) => r.videoId !== videoId);
-  await saveRequests();
+  await saveLocal({ requests: mobileRequests });
   renderRequests();
-  pushMobileToDrive({ force: true }).catch((e) => setStatus($('status'), e.message, true));
+  const r = await sendChanges();
+  if (!r.sent && !r.later) setStatus($('status'), `取り消したことを、まだPCに送れていません: ${r.why}`, true);
 }
 
-/** 頼んでいる間は、1 分おきに Drive を見に行く（画面を見ているときだけ）。 */
-function watchRequests() {
-  if (reqTimer || !mobileRequests.length) return;
+/** 頼んでいる間・送信待ちがある間は、1 分おきに Drive を見に行く（画面を見ているときだけ）。 */
+function watchDrive() {
+  const needed = () => mobileRequests.length || outbox.pending;
+  if (reqTimer || !needed()) return;
   reqTimer = setInterval(() => {
-    if (!mobileRequests.length) {
+    if (!needed()) {
       clearInterval(reqTimer);
       reqTimer = null;
       return;
     }
-    if (document.visibilityState === 'visible' && navigator.onLine && LS.clientId) pullFromDrive({ quiet: true });
+    if (document.visibilityState === 'visible' && navigator.onLine && LS.clientId) {
+      if (mobileRequests.length) pullFromDrive({ quiet: true }); // 送信待ちも、この中で送る
+      else sendChanges({ quiet: true });
+    }
     renderRequests(); // 「頼んでから n 分」を進める
   }, 60_000);
 }
@@ -1452,6 +1623,11 @@ const agoText = (ms) => {
 };
 
 function requestState(r) {
+  // まだ Drive に届いていないものを「受け取り待ち」と出すと、待っていれば進むように見える
+  if (!outbox.isSent(r.rev)) {
+    if (outbox.sending) return { text: 'PCに送っています…' };
+    return { text: `まだPCに送れていません。${navigator.onLine ? notSentWhy : WHEN_ONLINE}` };
+  }
   const st = pcRequestStatus[r.videoId];
   // 前に頼んだときの結果は見ない（頼み直したら、新しい結果を待つ）
   if (st && (st.requestedAt || 0) >= (r.at || 0)) {
@@ -1514,6 +1690,7 @@ async function handleIncoming(input) {
     setStatus($('status'), 'YouTube の動画URLとして読み取れませんでした', true);
     return;
   }
+  await startUp; // 開いた直後に貼ったとき
   const have = items.find((r) => r.videoId === videoId && (r.quick || r.deep) && r.status !== 'error');
   if (have) {
     openDetail(have);
@@ -1657,7 +1834,10 @@ function renderNotes() {
       }
       foot.appendChild(el('span', null, fmtDate(n.createdAt)));
       // まだ PC に取り込まれていない、この端末のノート
-      if (mobileNotes.some((m) => m.id === n.id)) foot.appendChild(el('span', 'src', 'スマホ・PC へ送信待ち'));
+      if (mobileNotes.some((m) => m.id === n.id)) {
+        const where = !LS.clientId ? '' : outbox.isSent(n.rev) ? '・PCの取り込み待ち' : '・まだPCに送れていません';
+        foot.appendChild(el('span', 'src', `スマホ${where}`));
+      }
       card.appendChild(foot);
       box.appendChild(card);
     }
@@ -1838,12 +2018,23 @@ $('refresh').addEventListener('click', () => pullFromDrive({ interactive: false 
 let lastPullAt = 0;
 const PULL_MIN_INTERVAL_MS = 60_000;
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
-  if (!navigator.onLine || !LS.clientId) return;
-  if (Date.now() - lastPullAt < PULL_MIN_INTERVAL_MS) return;
-  pullFromDrive({ interactive: false });
+// 起動のときの読み込みが済んだか。済む前に変えると、読んだ分で上書きされる
+let started = false;
+let markStarted;
+const startUp = new Promise((r) => (markStarted = r));
+/** しばらく取り込んでいなければ取り込む（送信待ちも、その中で送る）。取り込んだばかりなら、送信待ちだけを送る */
+function catchUp({ quiet = false } = {}) {
+  if (!started || document.visibilityState !== 'visible' || !navigator.onLine || !LS.clientId) return;
+  if (Date.now() - lastPullAt >= PULL_MIN_INTERVAL_MS) pullFromDrive({ quiet });
+  else if (outbox.pending) sendChanges({ quiet: true });
+}
+document.addEventListener('visibilitychange', () => catchUp());
+addEventListener('online', () => {
+  renderRequests();
+  catchUp({ quiet: true }); // 何も押していないので、Google の画面は出さない
+  watchDrive(); // 戻った直後は、まだつながらないことがある。1分おきに送り直す
 });
+addEventListener('offline', () => renderRequests()); // 「電波が戻ったら送ります」に変える
 $('q').addEventListener('input', (e) => {
   term = e.target.value;
   renderList();
@@ -1860,36 +2051,46 @@ $('q').addEventListener('input', (e) => {
 
   // まずキャッシュを出す。オフラインでもすぐ読める状態にしてから通信する。
   initSplitter();
-  // 消した要約の控えは、一覧を作る前に読む（消したものが一瞬出ないように）
-  mobileDeletes = (await idb.get('deletes').catch(() => null)) || [];
-  await loadReadState();
+  // この端末の記録は、一覧を作る前に全部読む（消したものが一瞬出ないように。読めないうちに書いて消さないように）
+  const local = await readLocal();
+  mobileDeletes = local.deletes || [];
+  mobileItems = local.mobile || [];
+  mobileRequests = local.requests || [];
+  mobileNotes = local.mobileNotes || [];
+  loadReadState(local.readState);
+  if (localOk) {
+    // 送信待ちができる前の版の記録は、送れたか分からない。1つ目の変更として、1回送る
+    if (!local.outbox) for (const x of [...mobileRequests, ...mobileNotes]) x.rev ??= 1;
+    outbox.open(local.outbox, mobileItems.length + mobileRequests.length + mobileNotes.length + mobileDeletes.length > 0);
+  }
   const cached = await loadCachedArchive().catch(() => null);
   if (cached) applyData(cached);
-  mobileItems = (await idb.get('mobile').catch(() => null)) || [];
   const cachedCloud = await idb.get('cloud').catch(() => null);
   if (cachedCloud) {
     cloudItems = (cachedCloud.items || []).filter((r) => r && r.videoId && r.quick);
     cloudStatus = cachedCloud.status || null;
   }
   renderCloudStatus();
-  // 前回の生成中に画面を閉じた分が「要約中」のまま残らないようにする。
+  // 前回、要約の途中で画面を閉じた分。書きかけを「できた」ことにしない（PC にも送らない）
   for (const r of mobileItems) {
     if (r.status === 'streaming' || r.status === 'starting') {
-      r.status = r.quick ? 'done' : 'error';
-      if (!r.quick) r.error = '前回の要約は完了しませんでした。もう一度お試しください。';
+      r.status = 'error';
+      r.error = '途中で止まりました';
     }
   }
   recomputeItems();
   const cachedNotes = await idb.get('notes').catch(() => null);
   if (cachedNotes) applyNotes(cachedNotes);
-  mobileRequests = (await idb.get('requests').catch(() => null)) || [];
-  mobileNotes = (await idb.get('mobileNotes').catch(() => null)) || [];
   renderRequests();
-  watchRequests();
+  watchDrive();
   applyLayout();
+  started = true;
+  markStarted();
+  canChange(); // 読めなかったときは、ここで知らせる
 
   if (shared) {
     handleIncoming(shared);
+    if (outbox.pending && navigator.onLine) sendChanges({ quiet: true });
     return; // 共有から来たときは要約が主目的。Drive の取り込みは後回しでよい。
   }
 
@@ -1934,12 +2135,13 @@ let readState = { since: 0, read: {} };
 let unreadOnly = false;
 const READ_KEEP = 5000;
 
-async function loadReadState() {
-  const v = await idb.get('readState').catch(() => null);
+const saveReadState = () => localOk && idb.set('readState', readState).catch(() => {});
+
+function loadReadState(v) {
   if (v && v.since) readState = { since: v.since, read: v.read || {} };
   else {
     readState = { since: Date.now(), read: {} };
-    await idb.set('readState', readState).catch(() => {});
+    saveReadState();
   }
 }
 
@@ -1960,7 +2162,7 @@ function markRead(videoId) {
     ids.sort((a, b) => readState.read[a] - readState.read[b]);
     for (const id of ids.slice(0, ids.length - READ_KEEP)) delete readState.read[id];
   }
-  idb.set('readState', readState).catch(() => {});
+  saveReadState();
   // 行の印を外し、数を出し直す（一覧は作り直さない。スクロール位置を保つ）
   document.querySelector(`#list .row[data-video-id="${CSS.escape(videoId)}"]`)?.classList.remove('unread');
   renderUnread();
@@ -1988,7 +2190,7 @@ $('unreadBtn').addEventListener('click', () => {
 $('markAllRead').addEventListener('click', () => {
   const now = Date.now();
   for (const r of items) if (isUnread(r)) readState.read[r.videoId] = now;
-  idb.set('readState', readState).catch(() => {});
+  saveReadState();
   unreadOnly = false;
   renderUnread();
   renderList();
@@ -2015,22 +2217,19 @@ function relOf(r, t = r.deep ? 'deep' : 'quick') {
  * PC が当てたもの（deleted に載ったもの）と、古くなったものは、こちらの控えから外す。
  */
 async function deleteSummary(r) {
+  if (!canChange()) return;
   if (!window.confirm(`「${r.title || r.videoId}」の要約を削除します。\n\nこのスマホから消え、PC・Drive からも消えます（PC の Chrome が開いているとき）。元に戻せません。\n\n削除しますか？`)) return;
   const at = Date.now();
   mobileDeletes = [{ videoId: r.videoId, at }, ...mobileDeletes.filter((d) => d.videoId !== r.videoId)];
   mobileItems = mobileItems.filter((x) => x.videoId !== r.videoId);
-  await idb.set('deletes', mobileDeletes).catch(() => {});
-  await saveMobileItems();
+  const saved = await saveLocal({ deletes: mobileDeletes, mobile: mobileItems });
   selectedId = null;
   recomputeItems();
   if (detailOpen) history.back();
   else renderDetailPlaceholder();
-  setStatus($('status'), '削除しました');
-  try {
-    await pushMobileToDrive({ force: true });
-  } catch (e) {
-    setStatus($('status'), `削除しましたが、PC に伝えられませんでした（次に送るときに伝えます）: ${e.message}`, true);
-  }
+  if (saved) setStatus($('status'), '削除しました');
+  const sent = await sendChanges();
+  if (saved && !sent.sent && sent.why) setStatus($('status'), `削除しました。PCへは、${sent.later ? sent.why : `まだ伝えられていません: ${sent.why}`}`, !sent.later);
 }
 
 /** PC が当てた削除と、古い控えを片付ける。端末で作った要約のうち消したものも捨てる。 */
@@ -2038,15 +2237,11 @@ function settleDeletes() {
   const now = Date.now();
   const before = mobileDeletes.length;
   mobileDeletes = mobileDeletes.filter((d) => !pcDeleted[d.videoId] && now - (d.at || 0) < DELETE_KEEP_MS);
-  // 端末で作った要約のうち消したもの。起動の途中（まだ読んでいない）なら何もしない
-  if (mobileItems.length) {
-    const mBefore = mobileItems.length;
-    mobileItems = mobileItems.filter((r) => !isDeleted(r));
-    if (mobileItems.length !== mBefore) saveMobileItems();
-  }
-  // ここでは Drive に送らない（起動の途中で、端末の要約を読む前に呼ばれることがある）。
-  // 控えが減っただけなので、次に送るときに一緒に伝われば足りる（PC は同じ削除を二度当てても同じ）
-  if (mobileDeletes.length !== before) idb.set('deletes', mobileDeletes).catch(() => {});
+  // 端末で作った要約のうち、消したもの
+  const mBefore = mobileItems.length;
+  mobileItems = mobileItems.filter((r) => !isDeleted(r));
+  // 控えが減っただけなので、急いで送らなくてよい。次に送るときに一緒に伝わる（PC は同じ削除を二度当てても同じ）
+  if (mobileDeletes.length !== before || mobileItems.length !== mBefore) saveLocal({ deletes: mobileDeletes, mobile: mobileItems }, { tell: false });
 }
 
 /* ------------------------------------------------- スマホでノートを作る（v0.20.0〜） */
@@ -2081,7 +2276,7 @@ const firstTs = (text) => {
 
 async function addMobileNote(withMemo) {
   const text = pendingSel;
-  if (!text || !selectedId) return;
+  if (!text || !selectedId || !canChange()) return;
   const r = items.find((x) => x.videoId === selectedId) || {};
   let memo = '';
   if (withMemo) {
@@ -2102,14 +2297,13 @@ async function addMobileNote(withMemo) {
     createdAt: now,
     updatedAt: now,
   });
-  await idb.set('mobileNotes', mobileNotes).catch(() => {});
+  const saved = await saveLocal({ mobileNotes });
   window.getSelection()?.removeAllRanges();
   pendingSel = '';
   $('noteBar').hidden = true;
-  setStatus($('status'), 'ノートに追加しました');
-  pushMobileToDrive({ force: true }).catch(() => {
-    /* 送れなくても端末には残る。次に送るときに一緒に送る */
-  });
+  if (saved) setStatus($('status'), 'ノートに追加しました');
+  const sent = await sendChanges();
+  if (saved && !sent.sent && sent.why) setStatus($('status'), `ノートに追加しました。PCへは、${sent.later ? sent.why : `まだ送れていません: ${sent.why}`}`, !sent.later);
 }
 for (const [id, memo] of [['noteAdd', false], ['noteAddMemo', true]]) {
   // 押した瞬間に選択が外れないよう、既定の動きを止める

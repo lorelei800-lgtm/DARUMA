@@ -14,6 +14,8 @@
  * したがってバックエンドは不要で、API キーは端末内にだけ置く。
  */
 
+import { fetchWithin, LIMITS } from './net.js';
+
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 /* ------------------------------------------------------------ プロンプト */
@@ -148,7 +150,7 @@ function parseLine(line) {
   return out;
 }
 
-/** 要約テキストを少しずつ返す。体感速度はこれで決まる。 */
+/** 要約テキストを少しずつ返す。体感速度はこれで決まる。signal で中止できる。返事が来ないときは、上限（net.js）で打ち切る。 */
 export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
   if (!apiKey) {
     const e = new Error('Gemini API キーが未設定です。設定画面で登録してください。');
@@ -157,14 +159,13 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
   }
 
   const url = `${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildBody(videoId, { fps })),
-    signal,
-  });
+  const res = await fetchWithin(
+    url,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(videoId, { fps })), signal },
+    LIMITS
+  );
 
-  if (!res.ok || !res.body) {
+  if (!res.ok) {
     const body = await res.text().catch(() => '');
     const e = new Error(`Gemini ${res.status}: ${body.slice(0, 300)}`);
     if (res.status === 429) {
@@ -177,15 +178,12 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     throw e;
   }
 
-  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   // 正常に終わった応答は終了理由を付けてくる。無いまま終わったら途中で切れている
   let sawFinish = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  for await (const value of res.chunks()) {
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? ''; // 行の途中は次へ持ち越す
@@ -213,8 +211,10 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
  */
 export async function fetchOEmbed(videoId) {
   try {
-    const res = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`
+    const res = await fetchWithin(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+      {},
+      { first: LIMITS.info }
     );
     if (!res.ok) return null;
     const j = await res.json();
