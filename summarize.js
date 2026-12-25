@@ -150,6 +150,9 @@ function parseLine(line) {
   return out;
 }
 
+/** キーに使える文字だけか。全角や改行が混ざると、送る前にブラウザが断り、「つながりませんでした」に見えてしまう */
+export const isKeyText = (s) => /^[\x21-\x7e]+$/.test(s);
+
 /** 要約テキストを少しずつ返す。体感速度はこれで決まる。signal で中止できる。返事が来ないときは、上限（net.js）で打ち切る。 */
 export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
   if (!apiKey) {
@@ -158,10 +161,13 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     throw e;
   }
 
-  const url = `${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+  const BAD_KEY = 'API キーが正しくありません。設定画面で入れ直してください。';
+  if (!isKeyText(apiKey)) throw new Error(BAD_KEY);
+
   const res = await fetchWithin(
-    url,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildBody(videoId, { fps })), signal },
+    `${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+    // キーは URL に入れない（URL は、通信の記録や開発者画面に残りやすい）
+    { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body: JSON.stringify(buildBody(videoId, { fps })), signal },
     LIMITS
   );
 
@@ -171,7 +177,7 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     if (res.status === 429) {
       e.message = `${model} のクォータ上限です。無料枠では動画をそのまま読む方式は特に消費が大きくなります。時間を置くか、別のモデルを試してください。`;
     } else if (res.status === 400 && /API key not valid/i.test(body)) {
-      e.message = 'API キーが正しくありません。設定画面で入れ直してください。';
+      e.message = BAD_KEY;
     } else if (res.status === 404) {
       e.message = `モデル ${model} が見つかりません。設定画面でモデル名を確認してください。`;
     }

@@ -18,7 +18,7 @@
 import { createAuth } from './auth.js';
 import { fetchWithin, isNetError, netError, LIMITS } from './net.js';
 import { createOutbox } from './outbox.js';
-import { parseVideoId, streamSummary, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
+import { parseVideoId, streamSummary, isKeyText, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
 import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 import { installDisplay, mountDisplayControls, currentZoom, preloadFonts } from './display.js';
@@ -1968,7 +1968,12 @@ $('saveClientId').addEventListener('click', () => {
 });
 
 $('saveApiKey').addEventListener('click', () => {
-  LS.apiKey = $('apiKey').value.trim();
+  const key = $('apiKey').value.trim();
+  if (key && !isKeyText(key)) {
+    setStatus($('apiKeyStatus'), 'キーに使えない文字（全角や空白）が入っています。Google AI Studioから、もう一度コピーしてください。', true);
+    return;
+  }
+  LS.apiKey = key;
   LS.model = $('mobileModel').value.trim();
   setStatus(
     $('apiKeyStatus'),
