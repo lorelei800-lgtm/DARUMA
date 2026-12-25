@@ -1843,9 +1843,6 @@ for (const [id, mode] of [['choosePc', 'pc'], ['choosePhone', 'phone']]) {
     else runSummarize(v);
   });
 }
-$('ytUrl').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') $('summarizeBtn').click();
-});
 
 /**
  * 共有シートから起動されたときは URL にパラメータが乗ってくる。
