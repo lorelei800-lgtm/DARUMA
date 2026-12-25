@@ -991,16 +991,62 @@ async function driveFetch(url, token) {
 }
 
 /** 混み合っているだけなら、あとでやり直せる印を付ける */
-const driveError = (status, message) => (status === 429 || status >= 500 ? netError('BUSY', message) : new Error(message));
+const driveError = (status, message) => Object.assign(status === 429 || status >= 500 ? netError('BUSY', message) : new Error(message), { status });
 
-/** 名前でファイルを1つ探す。見つからなければ null。 */
-async function findDriveFile(token, name, fields = 'id,name,modifiedTime') {
-  const q = encodeURIComponent(`name = '${name}' and trashed = false`);
-  const listUrl =
+/*
+ * 要約のフォルダ（PC の Drive デスクトップ版が同期している所）。目次のある所がそれで、ほかのファイルはその中だけで探す。
+ *
+ * Drive の検索は、人から共有されたファイルも返す。名前だけで選ぶと、だれかが同じ名前のファイルを共有したときに、
+ * そちらを読んでしまう。共有されたものを読むのは、自分の目次を一度も見つけていないときだけにする
+ * （PC の Drive が別のアカウントで、フォルダを共有してもらっている場合）。
+ */
+const FOLDER_KEY = 'daruma.folder'; // 自分の目次を見つけたフォルダ
+let folder = localStorage.getItem(FOLDER_KEY) || '';
+
+/** 名前の合うファイルを、新しい順に返す。within: このフォルダの直下だけ */
+async function searchDrive(token, name, within = '') {
+  const q = encodeURIComponent(`name = '${name}' and trashed = false${within && ` and '${within}' in parents`}`);
+  const url =
     `https://www.googleapis.com/drive/v3/files?q=${q}` +
-    `&fields=files(${fields})&orderBy=modifiedTime desc&pageSize=3`;
-  const list = await (await driveFetch(listUrl, token)).json();
-  return list.files && list.files.length ? list.files[0] : null;
+    `&fields=files(id,name,parents,ownedByMe,md5Checksum,modifiedTime)&orderBy=modifiedTime desc&pageSize=100`;
+  return (await (await driveFetch(url, token)).json()).files || [];
+}
+
+/** 目次（PC が v0.12 までのときは、全件入りのファイル）を探し、要約のフォルダを決める。無ければ null */
+async function findIndex(token) {
+  let shared = null;
+  for (const name of [INDEX_FILE, DATA_FILE]) {
+    const files = await searchDrive(token, name);
+    const mine = files.find((f) => f.ownedByMe);
+    if (mine) {
+      const id = mine.parents?.[0] || '';
+      if (id !== folder) {
+        folder = id;
+        localStorage.setItem(FOLDER_KEY, id);
+        // 前のフォルダに送ったものは、PC から見えない。この端末の分を、もう一度全部送る
+        if (mobileItems.length + mobileRequests.length + mobileNotes.length + mobileDeletes.length) await saveLocal({});
+      }
+      return mine;
+    }
+    shared ||= files[0] || null;
+  }
+  if (localStorage.getItem(FOLDER_KEY)) return null;
+  folder = shared?.parents?.[0] || '';
+  return shared;
+}
+
+/** 要約のフォルダの中のファイルを1つ探す。無ければ null。mine: 自分のものだけ（書き込むとき） */
+async function findDriveFile(token, name, { mine = false } = {}) {
+  const files = await searchDrive(token, name, folder).catch((e) => {
+    if (folder && e.status === 404) return []; // 覚えていたフォルダが、もう無い
+    throw e;
+  });
+  return files.find((f) => f.ownedByMe) || (mine ? null : files[0]) || null;
+}
+
+function forgetFolder() {
+  folder = '';
+  localStorage.removeItem(FOLDER_KEY);
 }
 
 /*
@@ -1014,16 +1060,15 @@ async function findDriveFile(token, name, fields = 'id,name,modifiedTime') {
  * commit は端末への保存が済んでから呼ぶ（保存に失敗したのに「取り込み済み」と覚えないため）。
  */
 const pulledKey = (name) => `daruma.pulled.${name}`;
-async function fetchDriveJsonIfChanged(token, name, { force = false } = {}) {
-  const f = await findDriveFile(token, name, 'id,name,modifiedTime,md5Checksum');
+const driveStamp = (f) => `${f.id}:${f.md5Checksum || f.modifiedTime}`;
+async function fetchIfChanged(token, f, { force = false } = {}) {
   if (!f) return { missing: true };
-  const stamp = `${f.id}:${f.md5Checksum || f.modifiedTime}`;
-  if (!force && localStorage.getItem(pulledKey(name)) === stamp) return { unchanged: true };
+  const stamp = driveStamp(f);
+  if (!force && localStorage.getItem(pulledKey(f.name)) === stamp) return { unchanged: true };
   const data = await (await driveFetch(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`, token)).json();
-  return { data, commit: () => localStorage.setItem(pulledKey(name), stamp) };
+  return { data, commit: () => localStorage.setItem(pulledKey(f.name), stamp) };
 }
 
-const driveStamp = (f) => `${f.id}:${f.md5Checksum || f.modifiedTime}`;
 const monthCacheKey = (name) => `m:${name}`;
 // 端末に覚えた月のファイルが欠けている（保存の途中で閉じた等）。次の取り込みで必ず落とし直す。
 let cacheIncomplete = false;
@@ -1031,7 +1076,6 @@ let cacheIncomplete = false;
 /** フォルダ直下のファイルの指紋を1回でまとめて取る。{ 名前: {id, md5Checksum, ...} } */
 async function listDriveFolder(token, folderId) {
   const out = new Map();
-  if (!folderId) return out;
   let pageToken = '';
   do {
     const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
@@ -1084,9 +1128,9 @@ const sameAsIndex = (m, data) =>
  * waiting は、目次に載っているのに、まだ Drive に届いていない（古いまま・読めないままの）月の数。
  */
 async function fetchArchiveFromDrive(token, { force = false } = {}) {
-  const idx = await findDriveFile(token, INDEX_FILE, 'id,name,parents,md5Checksum,modifiedTime');
-  if (!idx) {
-    const arch = await fetchDriveJsonIfChanged(token, DATA_FILE, { force });
+  const idx = await findIndex(token);
+  if (idx?.name !== INDEX_FILE) {
+    const arch = await fetchIfChanged(token, idx, { force });
     if (!arch.data) return arch;
     return {
       data: arch.data,
@@ -1102,14 +1146,14 @@ async function fetchArchiveFromDrive(token, { force = false } = {}) {
   const index = await (await driveFetch(`https://www.googleapis.com/drive/v3/files/${idx.id}?alt=media`, token)).json();
   const list = (index.months || []).filter((m) => MONTH_FILE.test(m?.file || ''));
   const months = list.map((m) => m.file);
-  const listing = await listDriveFolder(token, idx.parents?.[0]);
+  const listing = folder ? await listDriveFolder(token, folder) : null;
 
   const parts = [];
   let downloaded = 0;
   let waiting = 0;
   for (const m of list) {
     const name = m.file;
-    const f = listing.get(name) || (await findDriveFile(token, name, 'id,name,md5Checksum,modifiedTime'));
+    const f = listing ? listing.get(name) : await findDriveFile(token, name);
     const mine = await idb.get(monthCacheKey(name)).catch(() => null); // 前に取り込んだ分
     const fstamp = f && driveStamp(f);
     let data = f && localStorage.getItem(pulledKey(name)) === fstamp ? mine : null;
@@ -1148,13 +1192,6 @@ async function fetchArchiveFromDrive(token, { force = false } = {}) {
 /* --------------------------------------------- スマホ→PC の書き戻し */
 
 /**
- * 端末で作った要約を daruma-mobile.json として Drive に上げる。
- *
- * 置き場所は daruma-archive.json と同じフォルダにする。そこは PC の Drive
- * デスクトップ版が同期しているフォルダなので、上げれば PC のローカルにも降りてくる。
- * 拡張機能はそれを読んで取り込む（別のアカウント連携を増やさずに済む）。
- */
-/**
  * アップロード系は driveFetch（GET 用）を通さないので、失敗をここで解釈する。
  * 権限不足は「再連携すれば直る」ことが分からないと詰むので、必ずそう伝える。
  */
@@ -1176,6 +1213,9 @@ async function checkUpload(res) {
 }
 
 /*
+ * この端末の分を daruma-mobile.json として、要約のフォルダに上げる。そこは PC の Drive デスクトップ版が
+ * 同期しているので、PC のローカルにも降りてきて、拡張機能が取り込む（別のアカウント連携を増やさずに済む）。
+ *
  * 呼ぶのは送信待ち（outbox）だけ。送りたいときは sendChanges を使う。
  *   quiet: 裏で送るとき。Google の画面を出さずに済む許可だけを使う（圏外のときも同じ。画面は開けない）
  *   taken: 中身を作った瞬間に呼ぶ（どの変更までが入ったかを、送信待ちが控える）
@@ -1184,9 +1224,11 @@ async function uploadMobile({ token, quiet = false, taken }) {
   token = token || (quiet || !navigator.onLine ? await auth.silentToken() : await getToken({ interactive: false }));
   if (!token) throw netError('NO_TOKEN', 'Google の許可が切れています。⟳ を押すと受け取り直します');
 
-  const existing = await findDriveFile(token, MOBILE_FILE, 'id,name');
-  // 初回。PC が読んでいるフォルダと同じ場所に作る。
-  const archive = existing ? null : (await findDriveFile(token, INDEX_FILE, 'id,parents')) || (await findDriveFile(token, DATA_FILE, 'id,parents'));
+  let existing = folder && (await findDriveFile(token, MOBILE_FILE, { mine: true }));
+  if (!existing) {
+    await findIndex(token); // 作る前に、要約のフォルダを確かめ直す（PC の保存先が変わっていることがある）
+    existing = await findDriveFile(token, MOBILE_FILE, { mine: true });
+  }
   token = auth.cachedToken() || token; // 上の問い合わせの間に、許可を受け取り直していることがある
 
   const send = async (method, url, type, body) =>
@@ -1215,9 +1257,8 @@ async function uploadMobile({ token, quiet = false, taken }) {
     return send('PATCH', `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=media`, 'application/json', payload);
   }
 
-  const parents = archive?.parents || [];
   const boundary = 'daruma' + Math.random().toString(36).slice(2);
-  const meta = { name: MOBILE_FILE, mimeType: 'application/json', ...(parents.length ? { parents } : {}) };
+  const meta = { name: MOBILE_FILE, mimeType: 'application/json', ...(folder ? { parents: [folder] } : {}) };
   const body =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
     `--${boundary}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n` +
@@ -1262,6 +1303,7 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
       throw new Error(`要約ファイル（${INDEX_FILE}）が Drive に見つかりません。PC 側で一度「Drive へ同期」してください。`);
     }
     lastPullAt = Date.now();
+    if (push.sent && outbox.pending) sendChanges({ token }); // 要約のフォルダが変わっていた
     if (!arch.unchanged) {
       await arch.save();
       applyData(arch.data);
@@ -1270,7 +1312,7 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
 
     // ノートは無くてもエラーにしない（要約より後から使い始める機能なので）
     try {
-      const notes = await fetchDriveJsonIfChanged(token, NOTES_FILE);
+      const notes = await fetchIfChanged(token, await findDriveFile(token, NOTES_FILE));
       if (notes.data) {
         await idb.set('notes', notes.data);
         notes.commit();
@@ -1287,7 +1329,7 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
 
     // クラウドの要約（v0.23.0〜）。使っていなければファイルが無いだけ
     try {
-      const cloud = await fetchDriveJsonIfChanged(token, CLOUD_FILE);
+      const cloud = await fetchIfChanged(token, await findDriveFile(token, CLOUD_FILE));
       if (cloud.data) {
         await idb.set('cloud', cloud.data);
         cloud.commit();
@@ -1925,6 +1967,7 @@ $('signIn').addEventListener('click', async () => {
     LS.clientId = $('clientId').value.trim();
     LS.clientSecret = $('clientSecret').value.trim();
     tokenClient = null;
+    forgetFolder(); // 別のアカウントにつなぎ直すことがある
     if (LS.clientId && LS.clientSecret) {
       // 最初の 1 回だけ Google の画面へ。許可するとこのページに戻り、更新トークンを保存する
       setStatus($('authStatus'), 'Google の画面に移ります…');
@@ -1942,6 +1985,7 @@ $('signIn').addEventListener('click', async () => {
 
 $('signOut').addEventListener('click', async () => {
   await auth.signOut();
+  forgetFolder();
   renderAuthMode();
   setStatus($('authStatus'), '連携を解除しました');
 });
