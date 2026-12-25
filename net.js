@@ -5,17 +5,19 @@
  * 上限は「何も届かない時間」で決める。全体の長さでは切らない
  * （大きいファイルは、遅い回線では何分もかかる。届き続けているなら待つ）。
  *
- * fetch を直に呼ばず、必ずここを通すこと（sw.js を除く。試験が見張っている）。
+ * fetch を直に呼ばず、必ずここを通すこと（スマホの sw.js を除く。試験が見張っている）。
  * AbortSignal.timeout・AbortSignal.any は、古い Safari に無いので使わない。
+ *
+ * extension/src/lib/net.js と web/net.js は同じもの。直したら、もう片方にも写すこと（試験が見張っている）。
  */
 
 /** 何も届かないまま待つ長さ（ミリ秒） */
 export const LIMITS = {
-  first: 300_000, // Gemini の最初の1文字まで。動画をそのまま読ませるので長い（PC 版の gemini.js と同じ）
+  first: 300_000, // Gemini の最初の1文字まで。動画をそのまま読ませるので長い
   idle: 90_000, // Gemini が書き始めてから、次の続きまで
   drive: 30_000,
   auth: 15_000,
-  info: 15_000, // 動画の題名など、無くても困らないもの
+  info: 15_000, // 動画の題名・チャンネルの新着・モデルの一覧など、すぐ返るはずのもの
   wake: 30_000, // 画面を消していた後に、続きが届くのを待つ長さ
 };
 const ASLEEP_MS = 5000; // 予定よりこれだけ遅れて動いたら、その間は眠っていた
@@ -71,7 +73,7 @@ export async function fetchWithin(url, init = {}, { first, idle = first } = {}) 
   try {
     res = await fetch(url, { ...init, signal: ac.signal });
   } catch (e) {
-    throw reason(e, 'OFFLINE', 'つながりませんでした。電波を確かめてください');
+    throw reason(e, 'OFFLINE', 'つながりませんでした。通信の状態を確かめてください');
   }
 
   async function* chunks() {

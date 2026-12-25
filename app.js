@@ -155,7 +155,6 @@ const idb = {
       const tx = db.transaction('kv', 'readonly');
       const got = keys.map((k) => [k, tx.objectStore('kv').get(k)]);
       tx.oncomplete = () => resolve(Object.fromEntries(got.map(([k, g]) => [k, g.result])));
-      tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
   },
@@ -166,7 +165,6 @@ const idb = {
       const tx = db.transaction('kv', 'readwrite');
       for (const [k, v] of Object.entries(values)) tx.objectStore('kv').put(v, k);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
   },
@@ -184,7 +182,6 @@ const idb = {
       const tx = db.transaction('kv', 'readwrite');
       tx.objectStore('kv').put(value, key);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
   },
