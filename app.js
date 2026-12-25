@@ -1461,7 +1461,7 @@ function applyData(data) {
   generatedAt = data?.generatedAt || 0;
   pcRequestStatus = data?.requests || {};
   pcDeleted = data?.deleted || {};
-  settleDeletes();
+  settleLocal();
   recomputeItems();
   setStatus(
     $('dataStatus'),
@@ -2317,7 +2317,7 @@ function relOf(r, t = r.deep ? 'deep' : 'quick') {
 /*
  * この端末から消し、daruma-mobile.json の deletes で PC に伝える。PC が消して同期すると、
  * daruma-index.json の deleted に載り、Drive の要約ファイルからも消える。
- * PC が当てたもの（deleted に載ったもの）と、古くなったものは、こちらの控えから外す。
+ * PC が当てたもの（deleted に載ったもの）と、古くなったものは、こちらの控えから外す（settleLocal）。
  */
 async function deleteSummary(r) {
   if (!canChange()) return;
@@ -2335,16 +2335,17 @@ async function deleteSummary(r) {
   if (saved && !sent.sent && sent.why) setStatus($('status'), `削除しました。PCへは、${sent.later ? sent.why : `まだ伝えられていません: ${sent.why}`}`, !sent.later);
 }
 
-/** PC が当てた削除と、古い控えを片付ける。端末で作った要約のうち消したものも捨てる。 */
-function settleDeletes() {
+/** PC の目次を読んだら、この端末で持たなくてよくなったものを片付ける（持ち続けると、送るたびに全部を送る）。 */
+function settleLocal() {
   const now = Date.now();
-  const before = mobileDeletes.length;
-  mobileDeletes = mobileDeletes.filter((d) => !pcDeleted[d.videoId] && now - (d.at || 0) < DELETE_KEEP_MS);
-  // 端末で作った要約のうち、消したもの
-  const mBefore = mobileItems.length;
-  mobileItems = mobileItems.filter((r) => !isDeleted(r));
+  const before = mobileDeletes.length + mobileItems.length;
+  // PC が当てた削除と、古い控え。PC の記録のほうが古ければ、それは前に消したときのもので、今回の分はまだ伝わっていない
+  mobileDeletes = mobileDeletes.filter((d) => !((pcDeleted[d.videoId] || 0) >= d.at) && now - (d.at || 0) < DELETE_KEEP_MS);
+  // 端末で作った要約のうち、消したものと、同じか新しいものを PC が持っているもの。要約の途中の動画には触らない
+  const onPc = new Map(driveItems.filter((r) => r.quick || r.deep).map((r) => [r.videoId, r.updatedAt || 0]));
+  mobileItems = mobileItems.filter((r) => r.videoId === running?.videoId || (!isDeleted(r) && !(onPc.get(r.videoId) >= (r.updatedAt || 0))));
   // 控えが減っただけなので、急いで送らなくてよい。次に送るときに一緒に伝わる（PC は同じ削除を二度当てても同じ）
-  if (mobileDeletes.length !== before || mobileItems.length !== mBefore) saveLocal({ deletes: mobileDeletes, mobile: mobileItems }, { tell: false });
+  if (mobileDeletes.length + mobileItems.length !== before) saveLocal({ deletes: mobileDeletes, mobile: mobileItems }, { tell: false });
 }
 
 /* ------------------------------------------------- スマホでノートを作る（v0.20.0〜） */
