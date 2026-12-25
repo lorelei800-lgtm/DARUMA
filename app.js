@@ -2249,16 +2249,25 @@ const unreadCount = () => items.reduce((n, r) => n + (isUnread(r) ? 1 : 0), 0);
 function markRead(videoId) {
   if (readState.read[videoId]) return;
   readState.read[videoId] = Date.now();
-  // 古い記録から捨てる
-  const ids = Object.keys(readState.read);
-  if (ids.length > READ_KEEP) {
-    ids.sort((a, b) => readState.read[a] - readState.read[b]);
-    for (const id of ids.slice(0, ids.length - READ_KEEP)) delete readState.read[id];
-  }
+  trimRead();
   saveReadState();
   // 行の印を外し、数を出し直す（一覧は作り直さない。スクロール位置を保つ）
   document.querySelector(`#list .row[data-video-id="${CSS.escape(videoId)}"]`)?.classList.remove('unread');
   renderUnread();
+}
+
+/**
+ * 読んだ記録が増えすぎたら、要約した日の古いものから捨てる。捨てた分は「この時刻より前は読んだ」という境目（since）を
+ * 進めて表す（捨てるだけだと、読んだ要約が新着に戻る）。いま一覧に無いものは、いつの要約か分からないので残す。
+ */
+function trimRead() {
+  const over = Object.keys(readState.read).length - READ_KEEP;
+  if (over <= 0) return;
+  const known = items.filter((r) => readState.read[r.videoId]).sort((a, b) => summarizedAt(a) - summarizedAt(b));
+  for (const r of known.slice(0, over)) {
+    readState.since = Math.max(readState.since, summarizedAt(r));
+    delete readState.read[r.videoId];
+  }
 }
 
 function renderUnread() {
@@ -2283,6 +2292,7 @@ $('unreadBtn').addEventListener('click', () => {
 $('markAllRead').addEventListener('click', () => {
   const now = Date.now();
   for (const r of items) if (isUnread(r)) readState.read[r.videoId] = now;
+  trimRead();
   saveReadState();
   unreadOnly = false;
   renderUnread();
