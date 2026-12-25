@@ -2,6 +2,22 @@
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
+    <!--
+      この画面で動いてよいプログラムと、通信してよい相手。ここに無いものは、ブラウザが止める。
+      Drive と Gemini の鍵を端末に置いているので、よそのプログラムが入り込んでも、鍵を持ち出せないようにする。
+      相手を増やすときは、ここにも足すこと（足さないと「つながりませんでした」になる）。
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none';
+        script-src 'self' https://accounts.google.com/gsi/client;
+        connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://generativelanguage.googleapis.com https://www.youtube.com https://accounts.google.com/gsi/;
+        style-src 'self' https://fonts.googleapis.com https://accounts.google.com/gsi/style;
+        font-src https://fonts.gstatic.com;
+        img-src 'self' https://i.ytimg.com;
+        frame-src https://accounts.google.com;
+        manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <!-- 上の帯（ステータスバー）の色。見出しの帯と同じ色にする。背景を変えたら display.js が塗り替える -->
     <meta name="theme-color" content="#ffffff" />
@@ -9,47 +25,7 @@
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="apple-touch-icon" href="icons/icon-180.png" />
     <link rel="stylesheet" href="styles.css" />
-    <script>
-      // 表示（文字の大きさ・行間・背景）を、画面を描く前に当てる。
-      // app.js（display.js）は読み込みが後なので、ここで当てないと元の表示が一瞬出る。値の検査は display.js でやり直す
-      (function () {
-        try {
-          var d = JSON.parse(localStorage.getItem('daruma.display') || 'null');
-          if (!d) return;
-          var r = document.documentElement;
-          var lh = { tight: 1.45, normal: 1.72, wide: 2 }[d.lineSpacing];
-          var z = Number(d.uiScale);
-          if (z >= 70 && z <= 130 && z !== 100) {
-            r.style.zoom = String(z / 100);
-            r.style.setProperty('--zoom', String(z / 100));
-          }
-          if (lh) {
-            r.style.setProperty('--lh', String(lh));
-            r.dataset.spacing = d.lineSpacing;
-          }
-          // 書体（要約・ノートの本文）。display.js の FONT_FACES と同じ
-          var font = {
-            mincho: ['"Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", serif', 'Noto+Serif+JP:wght@400;600'],
-            ud: ['"BIZ UDPGothic", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif', 'BIZ+UDPGothic:wght@400;700'],
-            maru: ['"Zen Maru Gothic", "Hiragino Maru Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", sans-serif', 'Zen+Maru+Gothic:wght@400;700']
-          }[d.fontFace];
-          if (font) {
-            r.style.setProperty('--read-font', font[0]);
-            r.dataset.font = d.fontFace;
-            var link = document.createElement('link');
-            link.id = 'daruma-font-' + d.fontFace;
-            link.rel = 'stylesheet';
-            link.href = 'https://fonts.googleapis.com/css2?family=' + font[1] + '&display=swap';
-            document.head.appendChild(link);
-          }
-          var bar = { light: '#ffffff', sepia: '#f9f3e3', green: '#e6f2e0', dark: '#1d1c23' }[d.colorTheme];
-          if (bar) {
-            r.dataset.theme = d.colorTheme;
-            document.querySelector('meta[name="theme-color"]').setAttribute('content', bar);
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="boot.js"></script>
   </head>
   <body>
     <!-- 一覧と詳細。画面が広いとき（Fold を開いたとき）は横に並べる -->
@@ -275,7 +251,6 @@
       </main>
     </div>
 
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script src="app.js" type="module"></script>
   </body>
 </html>

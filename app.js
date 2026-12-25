@@ -23,7 +23,7 @@ import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 import { installDisplay, mountDisplayControls, currentZoom, preloadFonts } from './display.js';
 
-// 表示（文字の大きさ・行間・背景）。index.html の <head> で先に当ててあるので、ここでは検査し直して合わせるだけ
+// 表示（文字の大きさ・行間・背景）。boot.js が先に当ててあるので、ここでは検査し直して合わせるだけ
 installDisplay();
 
 // PC の拡張機能（v0.13〜）は、要約を「要約した月」ごとのファイルに分けて書く。
@@ -903,23 +903,49 @@ $('displaySheet').addEventListener('click', (e) => {
 
 /* ------------------------------------------------------------ 認証 */
 
-function ensureTokenClient() {
-  if (tokenClient) return tokenClient;
-  const clientId = LS.clientId;
-  if (!clientId) throw new Error('OAuth クライアント ID が未設定です（設定画面で入力してください）');
-  if (!window.google?.accounts?.oauth2) throw new Error('Google のライブラリを読み込めていません（オンラインで開き直してください）');
+/*
+ * Google のログインの部品。使うのは、連携を覚えていないとき（1 時間ごとに Google の画面で許可をもらう方式）だけなので、
+ * そのときに初めて読み込む。ふだんは、よそのプログラムをこの画面で動かさない。
+ */
+let googlePart = null;
+function loadGoogle() {
+  googlePart ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    const fail = () => {
+      clearTimeout(timer);
+      s.remove();
+      googlePart = null; // 次に要るときに、もう一度読む
+      reject(new Error('Google のライブラリを読み込めませんでした。電波を確かめて、もう一度お試しください'));
+    };
+    const timer = setTimeout(fail, LIMITS.auth);
+    s.onload = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    s.onerror = fail;
+    s.src = 'https://accounts.google.com/gsi/client';
+    document.head.append(s);
+  });
+  return googlePart;
+}
+/** 要りそうなら先に読んでおく。押してから読むと、許可の画面がポップアップの制限に止められることがある */
+const prepareGoogle = () => void (!(auth.hasRefreshToken() && auth.canUseRefresh()) && navigator.onLine && loadGoogle().catch(() => {}));
 
+async function ensureTokenClient() {
+  if (tokenClient) return tokenClient;
+  if (!LS.clientId) throw new Error('OAuth クライアント ID が未設定です（設定画面で入力してください）');
+  await loadGoogle();
   tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: clientId,
+    client_id: LS.clientId,
     scope: SCOPE,
     callback: () => {}, // requestToken 側で差し替える
   });
   return tokenClient;
 }
 
-function requestToken({ interactive }) {
+async function requestToken({ interactive }) {
+  const client = await ensureTokenClient();
   return new Promise((resolve, reject) => {
-    const client = ensureTokenClient();
     // Google 側が成功も失敗も知らせてこないことがある（確認画面が開けなかった等）。
     // 待ち続けると「取り込んでいます…」のまま戻らなくなるので、時間で切る。
     const timer = setTimeout(
@@ -1913,6 +1939,7 @@ function openSettings() {
   $('mobileModel').value = LS.model;
   $('videoDetail').value = LS.videoDetail;
   $('shareMode').value = LS.shareMode;
+  prepareGoogle();
   renderDiag();
   preloadFonts(); // 「表示」の書体の見本のため（開いたときだけ）
   // 設定は 2ペインでも全画面で出す
@@ -2027,8 +2054,10 @@ $('clearCache').addEventListener('click', async () => {
 $('updateApp').addEventListener('click', async () => {
   setStatus($('diag'), '更新しています…');
   try {
-    for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
-    for (const k of await caches.keys()) await caches.delete(k);
+    // 消すのは、このアプリの分だけ（同じ住所に、ほかのアプリが入っていることがある）
+    const here = new URL('./', location.href).href;
+    for (const r of await navigator.serviceWorker.getRegistrations()) if (r.scope === here) await r.unregister();
+    for (const k of await caches.keys()) if (k.startsWith('daruma-shell-')) await caches.delete(k);
   } catch {
     /* 消せなくても読み直しは試みる */
   }
@@ -2148,6 +2177,7 @@ $('q').addEventListener('input', (e) => {
     return;
   }
   if (navigator.onLine) {
+    prepareGoogle();
     // 保存済みの許可か更新トークンがあれば、画面を出さずに取り込める
     pullFromDrive({ interactive: false });
   }
