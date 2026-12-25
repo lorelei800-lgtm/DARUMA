@@ -468,6 +468,26 @@ function haystack(r) {
   return h;
 }
 
+// 最初の1文字で全部を整えると、数千件では入力が引っかかる。一覧が変わったら、手の空いたときに少しずつ作っておく
+const whenIdle =
+  globalThis.requestIdleCallback?.bind(globalThis) ||
+  // Safari には無いので、50 ミリ秒おきに 10 ミリ秒ずつ働く
+  ((f) =>
+    setTimeout(() => {
+      const end = performance.now() + 10;
+      f({ timeRemaining: () => end - performance.now() });
+    }, 50));
+let warmTurn = 0;
+function warmSearch() {
+  const turn = ++warmTurn;
+  let i = 0;
+  whenIdle(function step(d) {
+    if (turn !== warmTurn) return; // 一覧がまた変わった。新しい方に任せる
+    while (i < items.length && d.timeRemaining() > 2) haystack(items[i++]);
+    if (i < items.length) whenIdle(step);
+  });
+}
+
 function filtered() {
   const t = norm(term);
   return items.filter((r) => {
@@ -1425,6 +1445,7 @@ function recomputeItems() {
   renderUnread();
   renderPeriod();
   renderList();
+  warmSearch();
 }
 
 function applyCloud(data) {
