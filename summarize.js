@@ -60,21 +60,6 @@ export const MOBILE_PROMPT = `
 - ビジネスパーソン・投資家として注目すべき点や取るべき行動を1〜2点（なければ省略）
 `.trim();
 
-/* ------------------------------------------------------------ videoId */
-
-/**
- * 共有シートから渡ってくる文字列は形式が一定しない。
- * YouTube アプリは「タイトル\nURL」を text で寄越すことも、url に入れることもある。
- * どの形でも拾えるよう、文字列全体から動画IDらしきものを探す。
- */
-export function parseVideoId(input) {
-  const s = String(input || '').trim();
-  // 番号だけを貼った。11 文字の英単語（programming など）は番号とみなさない。本物の番号がたまたまこの形になるのは、1 万に 1 つ
-  if (/^[\w-]{11}$/.test(s)) return /^([A-Za-z][a-z]{10}|[A-Z]{11})$/.test(s) ? null : s;
-  // watch?v=・短縮・ショート・ライブ・埋め込み（PC の lib/videoId.js と同じ）
-  return /(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed)\/)([\w-]{11})(?![\w-])/.exec(s)?.[1] || null;
-}
-
 /* ------------------------------------------------------------ Gemini */
 
 // 動画を何コマ読むか（1 秒あたり）。Gemini の既定は 1。話が中心の動画なら画面はあまり変わらないので、
@@ -220,46 +205,4 @@ export async function fetchOEmbed(videoId) {
   } catch {
     return null;
   }
-}
-
-/*
- * 1 つのかっこに時刻が並んだもの（[0:22, 5:17]・[2:10-3:40]）を、1 つずつのかっこに分ける
- * （[0:22] [5:17]・[2:10]–[3:40]）。モデルはこう書くことがあり、そのままでは時刻のボタンにならなかった。
- * 描画する前（PC の extension/src/lib/summary.js と同じ）に通す。
- */
-const TS_ONE = '\\d{1,2}:\\d{2}(?::\\d{2})?';
-const TS_SEP = '(?:[,、，;；/／]|[-–—~〜～])';
-export const TS_GROUP = new RegExp(`\\[(${TS_ONE}(?:\\s*${TS_SEP}\\s*${TS_ONE})+)\\]`, 'g');
-// 見出し（一覧に出す冒頭の 3 行）から時刻を落とすときの形。1 つでも、並んでいても
-// 前の空白ごと落とす（「…OS [0:22]。」が「…OS 。」にならないように）
-const TS_ANY = new RegExp(`\\s*\\[${TS_ONE}(?:\\s*${TS_SEP}\\s*${TS_ONE})*\\]`, 'g');
-
-/** 保存済みの見出しから時刻を落とす。前の版で作った見出しには [0:22, 5:17] が残っていることがある。 */
-export function stripTimestamps(s) {
-  if (!s) return s;
-  return String(s)
-    .split('\n')
-    .map((l) => l.replace(TS_ANY, ''))
-    .join('\n');
-}
-
-export function splitTimestampGroups(text) {
-  return String(text ?? '').replace(TS_GROUP, (_, inner) =>
-    inner
-      .replace(/\s*[-–—~〜～]\s*/g, '–')
-      .replace(/\s*[,、，;；/／]\s*/g, ' ')
-      .replace(new RegExp(TS_ONE, 'g'), (t) => `[${t}]`)
-  );
-}
-
-/** 要約 Markdown の冒頭の箇条書きを3行ぶん取り出す（一覧に出す見出し用）。 */
-export function firstBullet(md, max = 3) {
-  if (!md) return '';
-  const bullets = md
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => /^[-*・]\s+/.test(l))
-    .map((l) => l.replace(/^[-*・]\s+/, '').replace(TS_ANY, ''))
-    .filter(Boolean);
-  return bullets.slice(0, max).join('\n').slice(0, 400);
 }

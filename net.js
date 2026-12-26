@@ -8,7 +8,7 @@
  * fetch を直に呼ばず、必ずここを通すこと（スマホの sw.js を除く。試験が見張っている）。
  * AbortSignal.timeout・AbortSignal.any は、古い Safari に無いので使わない。
  *
- * extension/src/lib/net.js と web/net.js は同じもの。直したら、もう片方にも写すこと（試験が見張っている）。
+ * スマホ（web/net.js）にも同じものを置く。直すのは拡張機能のほうで、node tools/sync-shared.mjs で写す。
  */
 
 /** 何も届かないまま待つ長さ（ミリ秒） */

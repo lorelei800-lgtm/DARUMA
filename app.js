@@ -18,7 +18,11 @@
 import { createAuth } from './auth.js';
 import { fetchWithin, isNetError, netError, LIMITS } from './net.js';
 import { createOutbox } from './outbox.js';
-import { parseVideoId, streamSummary, isKeyText, fetchOEmbed, firstBullet, VIDEO_FPS, splitTimestampGroups, stripTimestamps } from './summarize.js';
+import { streamSummary, isKeyText, fetchOEmbed, VIDEO_FPS } from './summarize.js';
+import { firstBullet, stripTimestamps } from './summary.js';
+import { videoIdFrom } from './videoId.js';
+import { mmss, ymd, yearMonth, dayTime, searchKey } from './format.js';
+import { renderMarkdown } from './markdown.js';
 import { tidySummary } from './tidy.js';
 import { assessSummary, gradeLabel, reasonTexts } from './reliability.js';
 import { installDisplay, mountDisplayControls, currentZoom, preloadFonts } from './display.js';
@@ -281,30 +285,6 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-const fmtDur = (s) => {
-  if (!s) return '';
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const x = s % 60;
-  const p = (n) => String(n).padStart(2, '0');
-  return h ? `${h}:${p(m)}:${p(x)}` : `${m}:${p(x)}`;
-};
-
-const fmtDate = (ms) => {
-  if (!ms) return '';
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-};
-
-// 日本語だと「ドンキ」で「ドン・キホーテ」を探せないと使いにくい。
-// 中黒・空白・句読点を落とし、全角半角と大小文字を揃えてから比較する。
-const norm = (s) =>
-  String(s || '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s・･、。,.\-‐−–—_]/g, '');
-
 /**
  * 状態表示。
  * 文中に URL があればリンクにする。対処先の URL を出しても
@@ -342,67 +322,14 @@ function fadeStatus(ms) {
 
 /* ------------------------------------------------------- markdown */
 
-const TS_RE = /\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g;
-const tsToSeconds = (ts) => {
-  const p = ts.split(':').map(Number);
-  return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+// アプリが入っていれば、YouTubeのアプリが、その時刻から開く
+const timeLink = (videoId) => (time, sec) => {
+  const a = el('a', 'ts', time);
+  a.href = `https://www.youtube.com/watch?v=${videoId}&t=${sec}s`;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  return a;
 };
-
-// **太字** を切り出し、残りでタイムスタンプを処理する（以前は記号のまま出ていた）。
-function appendInline(parent, text, videoId) {
-  text.split(/\*\*([^*\n]+?)\*\*/).forEach((part, i) => {
-    if (!part) return;
-    appendTimestamps(i % 2 ? parent.appendChild(document.createElement('strong')) : parent, part, videoId);
-  });
-}
-
-function appendTimestamps(parent, text, videoId) {
-  text = splitTimestampGroups(text); // [0:22, 5:17] → [0:22] [5:17]
-  let last = 0;
-  text.replace(TS_RE, (match, ts, idx) => {
-    if (idx > last) parent.appendChild(document.createTextNode(text.slice(last, idx)));
-    const a = el('a', 'ts', ts);
-    // アプリが入っていれば YouTube アプリが該当時刻から開く
-    a.href = `https://www.youtube.com/watch?v=${videoId}&t=${tsToSeconds(ts)}s`;
-    a.target = '_blank';
-    a.rel = 'noopener';
-    parent.appendChild(a);
-    last = idx + match.length;
-    return match;
-  });
-  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
-}
-
-function renderMarkdown(md, videoId) {
-  const root = el('div', 'md');
-  let list = null;
-  for (const raw of (md || '').split('\n')) {
-    const line = raw.trimEnd();
-    if (/^\s*[-*・]\s+/.test(line)) {
-      if (!list) {
-        list = el('ul');
-        root.appendChild(list);
-      }
-      const li = el('li');
-      appendInline(li, line.replace(/^\s*[-*・]\s+/, ''), videoId);
-      list.appendChild(li);
-      continue;
-    }
-    list = null;
-    if (!line.trim()) continue;
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
-    if (h) {
-      const node = el(h[1].length <= 2 ? 'h2' : 'h3');
-      appendInline(node, h[2], videoId);
-      root.appendChild(node);
-      continue;
-    }
-    const p = el('p');
-    appendInline(p, line, videoId);
-    root.appendChild(p);
-  }
-  return root;
-}
 
 /* ------------------------------------------------------------ 一覧 */
 
@@ -412,10 +339,6 @@ function renderMarkdown(md, videoId) {
  * 日付は「要約した日」（createdAt）。updatedAt は質問するたびに進むので使わない。
  */
 const summarizedAt = (r) => r.createdAt || r.updatedAt || 0;
-const monthKey = (ms) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
 const monthLabel = (k) => `${k.slice(0, 4)}年${Number(k.slice(5))}月`;
 let period = '';
 
@@ -424,14 +347,14 @@ function inPeriod(r) {
   const at = summarizedAt(r);
   if (period === '7d') return at >= Date.now() - 7 * 864e5;
   if (period === '30d') return at >= Date.now() - 30 * 864e5;
-  return monthKey(at) === period;
+  return yearMonth(at) === period;
 }
 
 function renderPeriod() {
   const sel = $('period');
   const counts = new Map();
   for (const r of items) {
-    const k = monthKey(summarizedAt(r));
+    const k = yearMonth(summarizedAt(r));
     counts.set(k, (counts.get(k) || 0) + 1);
   }
   const opt = (v, label) => {
@@ -465,7 +388,7 @@ function haystack(r) {
   let h = hayCache.get(r);
   if (h === undefined) {
     const chat = (r.chat || []).map((c) => `${c.q} ${c.a}`).join(' ');
-    h = norm(`${r.title} ${r.channel} ${r.quick || ''} ${r.deep || ''} ${chat}`);
+    h = searchKey(`${r.title} ${r.channel} ${r.quick || ''} ${r.deep || ''} ${chat}`);
     hayCache.set(r, h);
   }
   return h;
@@ -492,7 +415,7 @@ function warmSearch() {
 }
 
 function filtered() {
-  const t = norm(term);
+  const t = searchKey(term);
   return items.filter((r) => {
     if (unreadOnly && !isUnread(r)) return false;
     if (!inPeriod(r)) return false;
@@ -533,7 +456,7 @@ function renderList() {
     const frag = document.createDocumentFragment();
     for (; shown < end; shown++) {
       const r = rows[shown];
-      const m = monthKey(summarizedAt(r));
+      const m = yearMonth(summarizedAt(r));
       if (m !== lastMonth) {
         lastMonth = m;
         frag.appendChild(el('div', 'month', monthLabel(m)));
@@ -564,8 +487,8 @@ function buildRow(r) {
     const working = r.status === 'streaming' || r.status === 'starting';
     for (const bit of [
       r.channel,
-      fmtDur(r.durationSec),
-      working ? '要約中…' : fmtDate(summarizedAt(r)),
+      mmss(r.durationSec || null),
+      working ? '要約中…' : ymd(summarizedAt(r)),
       r.error ? (r.quick ? '途中まで' : r.error === CANCELLED ? '中止' : '失敗') : null,
       r.deep ? '深掘り済' : null,
     ].filter(Boolean)) {
@@ -779,12 +702,12 @@ function renderDetail(r) {
   const chips = el('div', 'chips-static');
   for (const bit of [
     r.channel,
-    fmtDur(r.durationSec),
+    mmss(r.durationSec || null),
     r.source === 'video-native' ? '動画解析' : r.lang ? `字幕 ${r.lang}` : null,
     r.cloud ? 'クラウド' : null,
     // スマホで要約したときに読んだ量（利用料の目安）
     r.tokensIn ? `${fmtTokens(r.tokensIn)} トークン` : null,
-    fmtDate(r.updatedAt),
+    ymd(r.updatedAt),
   ].filter(Boolean)) {
     chips.appendChild(el('span', 'chip', bit));
   }
@@ -864,7 +787,7 @@ function renderDetail(r) {
 
   const text = detailTier === 'deep' ? r.deep || r.quick : r.quick || r.deep;
   // 書き終わった要約は、形を機械的に直して出す（PC で作った前の要約も直って見える。tidy.js）
-  const body = renderMarkdown(r.status === 'streaming' || r.status === 'starting' ? text : tidySummary(text, { durationSec: r.durationSec }), r.videoId);
+  const body = renderMarkdown(r.status === 'streaming' || r.status === 'starting' ? text : tidySummary(text, { durationSec: r.durationSec }), timeLink(r.videoId));
   box.appendChild(body);
 
   // PC で交わした質問と回答。要約の下に続けて出す。
@@ -873,7 +796,7 @@ function renderDetail(r) {
     q.appendChild(el('span', 'chat-label', 'Q'));
     q.appendChild(el('span', 'chat-qtext', turn.q));
     box.appendChild(q);
-    if (turn.a) box.appendChild(renderMarkdown(turn.a, r.videoId));
+    if (turn.a) box.appendChild(renderMarkdown(turn.a, timeLink(r.videoId)));
   }
   // 生成中はここだけ差し替える。全体を作り直すとスクロール位置が飛ぶ。
   streamBodyNode = body;
@@ -888,7 +811,7 @@ let streamBodyNode = null;
 
 function updateStreamBody(r) {
   if (!streamBodyNode || selectedId !== r.videoId) return;
-  const next = renderMarkdown(r.quick, r.videoId);
+  const next = renderMarkdown(r.quick, timeLink(r.videoId));
   streamBodyNode.replaceWith(next);
   streamBodyNode = next;
 }
@@ -1406,8 +1329,8 @@ async function pullFromDrive({ interactive = false, quiet = false } = {}) {
         fresh > 0
           ? `新着 ${fresh} 件が届きました`
           : arch.unchanged
-            ? `最新です（${items.length} 件・${fmtDate(generatedAt)} 時点）`
-            : `${items.length} 件を取り込みました（${fmtDate(generatedAt)} 時点）${arch.waiting ? '。まだDriveに届いていない要約があります。少し待つと出ます' : ''}`
+            ? `最新です（${items.length} 件・${ymd(generatedAt)} 時点）`
+            : `${items.length} 件を取り込みました（${ymd(generatedAt)} 時点）${arch.waiting ? '。まだDriveに届いていない要約があります。少し待つと出ます' : ''}`
       );
       fadeStatus(fresh > 0 || arch.waiting ? 8000 : 4000);
     }
@@ -1467,9 +1390,7 @@ function renderCloudStatus() {
     setStatus(box, 'クラウドの要約は使っていません');
     return;
   }
-  const d = new Date(st.lastRunAt || 0);
-  const hm = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const bits = [`クラウドが最後に動いた時刻 ${st.lastRunAt ? hm : '—'}`];
+  const bits = [`クラウドが最後に動いた時刻 ${dayTime(st.lastRunAt) || '—'}`];
   if (st.paused) bits.push('一時停止中');
   else if (st.dailyLimit) bits.push(`今日 ${st.today || 0} / ${st.dailyLimit} 本`);
   bits.push(`届いている要約 ${cloudItems.length} 件`);
@@ -1490,7 +1411,7 @@ function applyData(data) {
   setStatus(
     $('dataStatus'),
     driveItems.length
-      ? `${driveItems.length} 件 / 取り込み日時 ${fmtDate(generatedAt)}`
+      ? `${driveItems.length} 件 / 取り込み日時 ${ymd(generatedAt)}`
       : 'まだ取り込んでいません'
   );
 }
@@ -1512,7 +1433,7 @@ function upsertMobile(rec) {
  * 字幕は使わず、Gemini に動画そのものを読ませる（summarize.js の説明を参照）。
  */
 async function runSummarize(input) {
-  const videoId = parseVideoId(input);
+  const videoId = videoIdFrom(input);
   if (!videoId) {
     setStatus($('status'), 'YouTube の動画URLとして読み取れませんでした', true);
     return;
@@ -1791,7 +1712,7 @@ function renderRequests() {
  * もう要約がある動画は、要約し直さずにそれを開く。
  */
 async function handleIncoming(input) {
-  const videoId = parseVideoId(input);
+  const videoId = videoIdFrom(input);
   if (!videoId) {
     setStatus($('status'), 'YouTube の動画URLとして読み取れませんでした', true);
     return;
@@ -1856,7 +1777,7 @@ function sharedTarget() {
   const raw = [p.get('url'), p.get('text'), p.get('title')].filter(Boolean).join('\n');
   if (!raw) return null;
   history.replaceState(null, '', location.pathname);
-  return parseVideoId(raw);
+  return videoIdFrom(raw);
 }
 
 /* ------------------------------------------------------------ ノート */
@@ -1873,21 +1794,11 @@ function allNotes() {
 }
 
 function filteredNotes() {
-  const q = normNote(noteTerm);
+  const q = searchKey(noteTerm);
   const list = allNotes();
   if (!q) return list;
-  return list.filter((n) => normNote(`${n.text} ${n.memo} ${n.videoTitle} ${n.channel}`).includes(q));
+  return list.filter((n) => searchKey(`${n.text} ${n.memo} ${n.videoTitle} ${n.channel}`).includes(q));
 }
-
-const normNote = (s) =>
-  String(s || '').normalize('NFKC').toLowerCase().replace(/[\s・･、。,.\-‐−–—_]/g, '');
-
-const mmssN = (sec) => {
-  if (sec == null) return '';
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-  const p = (n) => String(n).padStart(2, '0');
-  return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
-};
 
 function renderNotes() {
   const box = $('noteList');
@@ -1929,13 +1840,13 @@ function renderNotes() {
       if (n.timestampSec != null) {
         const a = document.createElement('a');
         a.className = 'ts';
-        a.textContent = mmssN(n.timestampSec);
+        a.textContent = mmss(n.timestampSec);
         a.href = `https://www.youtube.com/watch?v=${videoId}&t=${Math.floor(n.timestampSec)}s`;
         a.target = '_blank';
         a.rel = 'noopener';
         foot.appendChild(a);
       }
-      foot.appendChild(el('span', null, fmtDate(n.createdAt)));
+      foot.appendChild(el('span', null, ymd(n.createdAt)));
       // まだ PC に取り込まれていない、この端末のノート
       if (mobileNotes.some((m) => m.id === n.id)) {
         const where = !LS.clientId ? '' : outbox.isSent(n.rev) ? '・PCの取り込み待ち' : '・まだPCに送れていません';

@@ -16,9 +16,11 @@
  * 2 本の要約が混ざったような崩れ方（lib/reliability.js の isGarbled）は直せないので、ここでは触らない
  * （作り直す。background/sw.js）。
  *
- * このファイルは PWA（web/tidy.js）にも同じものを置いている。直したら両方に写すこと
- * （tests/tidy.test.mjs が中身の一致を確かめる）。chrome.* も DOM も使わない。
+ * スマホ（web/tidy.js）にも同じものを置く。直すのは拡張機能のほうで、node tools/sync-shared.mjs で写す。
+ * chrome.* も DOM も使わない。
  */
+
+import { mmss } from './format.js';
 
 const T = '\\d{1,3}[:：]\\d{2}(?:[:：]\\d{2})?';
 const SEP = '(?:[,、，;；/／]|[-–—~〜～])';
@@ -29,14 +31,6 @@ const BRACKET = new RegExp(`([ \\t\\u3000]?)\\[(${T}(?:\\s*${SEP}\\s*${T})*)\\]`
 const PAREN = new RegExp(`^(\\s*(?:[-*・]\\s+|#{2,6}\\s+))[（(]\\s*(${T})\\s*[)）]`, 'gm');
 const ONE = /(\d{1,3})[:：](\d{2})(?:[:：](\d{2}))?/;
 const NONE_LINE = /^\s*(?:[-*・]\s*)?[（(]?\s*(?:なし|特になし|該当なし|ありません|特にありません|none|n\/a|nothing notable)\s*[。.]?\s*[)）]?\s*$/i;
-
-/** 秒 → [m:ss] / [h:mm:ss] の中身 */
-function fmt(sec) {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
-}
 
 /** 1 つの時刻を正しい形にする。ありえない時刻なら null。 */
 function fixOne(token, limit) {
@@ -49,11 +43,11 @@ function fixOne(token, limit) {
   // [117:01] が並んでいた。まずそう読み、動画に収まらなければ「分」として読む
   if (c == null && m[1].length === 3 && +m[1].slice(1) < 60) {
     const joined = +m[1][0] * 3600 + +m[1].slice(1) * 60 + b;
-    if (joined <= limit) return fmt(joined);
+    if (joined <= limit) return mmss(joined);
   }
   const sec = c != null ? a * 3600 + b * 60 + c : a * 60 + b;
   if (sec > limit) return null;
-  return fmt(sec);
+  return mmss(sec);
 }
 
 function fixTimes(text, limit) {

@@ -12,17 +12,16 @@
  *   - 途中で切れていないか（生成の終了理由）、見出しの形があるか、短すぎないか
  *   - 形が崩れていないか（v0.26.1〜。同じ見出しが 2 回・文の途中の見出し・ありえない時刻。下の structureIssues）
  *
- * このファイルは PWA（web/reliability.js）にも同じものを置いている。直したら両方に写すこと
- * （tests/reliability.test.mjs が中身の一致を確かめる）。chrome.* も DOM も使わない。
+ * スマホ（web/reliability.js）にも同じものを置く。直すのは拡張機能のほうで、node tools/sync-shared.mjs で写す。
+ * chrome.* も DOM も使わない。
  */
+
+import { splitTimestampGroups } from './summary.js';
 
 export const GRADE_A = 85;
 export const GRADE_B = 65;
 
 const TS = /\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g;
-// 1 つのかっこに並んだ時刻（[0:22, 5:17]）の 2 つ目以降も数える（lib/summary.js の splitTimestampGroups と同じ分け方）
-const TS_GROUP = /\[(\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[,、，;；/／]|[-–—~〜～])\s*\d{1,2}:\d{2}(?::\d{2})?)+)\]/g;
-const splitGroups = (s) => s.replace(TS_GROUP, (_, inner) => inner.replace(/\d{1,2}:\d{2}(?::\d{2})?/g, (t) => `[${t}] `));
 
 /*
  * 形の崩れ（v0.26.1〜）。2 つの生成が混ざった・書いている途中で最初から書き直した、といったときに出る、
@@ -36,7 +35,7 @@ const MID_HEADING = /[^\s#][ \t]+#{2,}[ \t]+\S/;
 const TS_ANY_DIGITS = /\[(\d+):(\d{2})(?::(\d{2}))?\]/g;
 
 export function structureIssues(text, durationSec) {
-  const body = splitGroups(String(text || ''));
+  const body = splitTimestampGroups(String(text || ''));
   const seen = new Set();
   let dupHeading = false;
   for (const m of body.matchAll(H2)) {
@@ -65,7 +64,7 @@ export function isGarbled(text) {
 /** 要約の中のいちばん後ろの時刻（秒）。無ければ null。 */
 export function lastTimestamp(text) {
   let max = null;
-  for (const m of splitGroups(String(text || '')).matchAll(TS)) {
+  for (const m of splitTimestampGroups(String(text || '')).matchAll(TS)) {
     const sec = m[3] != null ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
     if (max == null || sec > max) max = sec;
   }
