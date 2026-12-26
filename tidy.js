@@ -14,7 +14,7 @@
  *   - 3 行以上の空行を 1 行に
  *
  * 2 本の要約が混ざったような崩れ方（lib/reliability.js の isGarbled）は直せないので、ここでは触らない
- * （作り直す。background/sw.js）。
+ * （作り直す。background/queue.js）。
  *
  * スマホ（web/tidy.js）にも同じものを置く。直すのは拡張機能のほうで、node tools/sync-shared.mjs で写す。
  * chrome.* も DOM も使わない。

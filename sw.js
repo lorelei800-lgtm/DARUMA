@@ -9,7 +9,7 @@
 // アプリ本体（下の SHELL）を変えたら、版番号を上げて、中身の印を付け直すこと。印は tests/web-sw.test.mjs が教える。
 // 上げないかぎり、利用者の手元のファイルは入れ替わらない（1つずつ入れ替えると、新旧が混ざるため）。
 const CACHE = 'daruma-shell-v27';
-const MARK = '0934b17a';
+const MARK = '3636fa1f';
 const SHELL = [
   './',
   './index.html',
