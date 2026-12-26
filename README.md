@@ -299,14 +299,23 @@ Cloudflare Pages を使う場合は、このディレクトリを指定して `n
 ```
 index.html            一覧 / 詳細 / ノート / 設定の4画面
 boot.js               文字の大きさ・背景などを、画面を描く前に当てる
-app.js                Drive取得・描画・IndexedDBキャッシュ
-auth.js               Google の許可を覚えておく（保存・更新トークン・PKCE）
-outbox.js             送信待ち（送れなかったものを覚えて、送り直す）
-net.js                上限つきの通信（ほかのファイルは fetch を直に呼ばない）
+app.js                入口。端末に覚えている分を出してから取り込む
+state.js / dom.js     どこからも使うもの（手元のデータ・設定・画面の部品）
+local.js              端末の記録（IndexedDB）
+drive.js / pull.js    Drive を読む・上げる / いつ取り込むか
+send.js / outbox.js   送信待ちを送る / 送れなかったものを覚えておく
+google.js / auth.js   Google の許可をもらう / 覚えておく（保存・更新トークン・PKCE）
+data.js               届いたもの・この端末で作ったものを1つの一覧にまとめる
+list.js / unread.js   一覧・期間・検索 / 新着の棚
+detail.js / layout.js 要約を1つ開いた画面 / 1画面と2ペインの切り替え・戻る操作
+incoming.js           共有・URL から来た動画を受けて、どこで要約するかを決める
+run.js / summarize.js スマホで要約する / Gemini に動画を直接読ませる
+requests.js           PC に頼む
+notes.js              ノート
+settings.js           設定の画面
 display.js            文字の大きさ・行間・背景・書体（PC と同じ選択肢）
-summarize.js          スマホで作る要約（動画を Gemini に直接読ませる）・時刻の扱い
-reliability.js        信頼度（PC の lib/reliability.js と同じ中身）
-tidy.js               要約の形を整える（PC の lib/tidy.js と同じ中身）
+net.js                上限つきの通信（ほかのファイルは fetch を直に呼ばない）
+format.js / markdown.js / net.js / reliability.js / summary.js / tidy.js / videoId.js  PC の拡張機能と同じ中身
 styles.css            スマホ優先。大画面では読み幅を制限
 sw.js                 アプリシェルのみキャッシュ（認証とAPIは素通し）
 manifest.webmanifest
