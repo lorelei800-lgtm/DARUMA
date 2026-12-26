@@ -135,18 +135,24 @@ const auth = createAuth({
 // 要約データは数MBになりうるので localStorage ではなく IndexedDB に置く。
 const idb = {
   db: null,
-  open() {
-    if (this.db) return Promise.resolve(this.db);
-    return new Promise((resolve, reject) => {
-      const r = indexedDB.open('daruma-pwa', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('kv');
-      r.onsuccess = () => {
-        this.db = r.result;
-        this.db.onclose = () => (this.db = null); // 端末の都合で切れることがある。次に使うときに開き直す
-        resolve(this.db);
-      };
-      r.onerror = () => reject(r.error);
-    });
+  async open() {
+    if (this.db) return this.db;
+    const opened = (...version) =>
+      new Promise((resolve, reject) => {
+        const r = indexedDB.open('daruma-pwa', ...version);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+    // 新しい版の画面が、形を変えた後（この画面だけが古い）。いまの形のまま使う
+    const db = await opened(1).catch((e) => (e?.name === 'VersionError' ? opened() : Promise.reject(e)));
+    db.onclose = () => (this.db = null); // 端末の都合で切れることがある。次に使うときに開き直す
+    // 新しい版の画面が形を変えようとしたら、閉じて道を空ける（閉じないと、向こうがいつまでも始まらない）
+    db.onversionchange = () => {
+      db.close();
+      this.db = null;
+    };
+    return (this.db = db);
   },
   /** いくつかをまとめて読む。1つでも読めなければ失敗にする（「無い」と「読めなかった」を取り違えないため） */
   async getAll(keys) {

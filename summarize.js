@@ -69,23 +69,10 @@ export const MOBILE_PROMPT = `
  */
 export function parseVideoId(input) {
   const s = String(input || '').trim();
-  if (!s) return null;
-
-  // 素の動画ID そのもの
-  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
-
-  const patterns = [
-    /[?&]v=([A-Za-z0-9_-]{11})/, // watch?v=
-    /youtu\.be\/([A-Za-z0-9_-]{11})/, // 短縮URL
-    /\/shorts\/([A-Za-z0-9_-]{11})/, // Shorts
-    /\/live\/([A-Za-z0-9_-]{11})/, // ライブ
-    /\/embed\/([A-Za-z0-9_-]{11})/, // 埋め込み
-  ];
-  for (const re of patterns) {
-    const m = s.match(re);
-    if (m) return m[1];
-  }
-  return null;
+  // 番号だけを貼った。11 文字の英単語（programming など）は番号とみなさない。本物の番号がたまたまこの形になるのは、1 万に 1 つ
+  if (/^[\w-]{11}$/.test(s)) return /^([A-Za-z][a-z]{10}|[A-Z]{11})$/.test(s) ? null : s;
+  // watch?v=・短縮・ショート・ライブ・埋め込み（PC の lib/videoId.js と同じ）
+  return /(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed)\/)([\w-]{11})(?![\w-])/.exec(s)?.[1] || null;
 }
 
 /* ------------------------------------------------------------ Gemini */
