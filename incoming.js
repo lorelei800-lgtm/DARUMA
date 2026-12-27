@@ -8,7 +8,7 @@ import { $, setStatus } from './dom.js';
 import { S, startUp, LS } from './state.js';
 import { openDetail } from './detail.js';
 import { requestOnPc } from './requests.js';
-import { runSummarize } from './run.js';
+import { running, runSummarize } from './run.js';
 
 $('summarizeBtn').addEventListener('click', () => {
   const v = $('ytUrl').value.trim();
@@ -43,6 +43,7 @@ export async function handleIncoming(input) {
     return;
   }
   await startUp; // 開いた直後に貼ったとき
+  if (running.has(videoId)) return runSummarize(videoId); // もう要約している。その画面を開くだけ
   const have = S.items.find((r) => r.videoId === videoId && (r.quick || r.deep) && r.status !== 'error');
   if (have) {
     openDetail(have);
@@ -69,7 +70,7 @@ function openChooser(videoId) {
     : '使うには、設定で Google と連携してください';
   $('choosePhone').disabled = !LS.apiKey;
   $('choosePhone').querySelector('.cd').textContent = LS.apiKey
-    ? 'Gemini が動画を直接読みます。すぐ読めますが、利用料は多めです'
+    ? 'Gemini が動画を直接読みます。PC が無くても読めますが、利用料は多めで、長い動画は数分かかります'
     : '使うには、設定で Gemini API キーを登録してください';
   $('chooserRemember').checked = false;
   $('chooser').hidden = false;

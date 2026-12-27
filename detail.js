@@ -109,9 +109,9 @@ export function renderDetail(r) {
     const del = el('button', 'btn del', '削除');
     del.addEventListener('click', () => deleteSummary(r));
     bar.appendChild(del);
-  } else if (running?.videoId === r.videoId) {
+  } else if (running.has(r.videoId)) {
     const stop = el('button', 'btn', '中止');
-    const { ctl } = running;
+    const ctl = running.get(r.videoId);
     stop.addEventListener('click', () => {
       stop.disabled = true;
       ctl.abort();
@@ -159,9 +159,39 @@ export function renderDetail(r) {
   // 生成中はここだけ差し替える。全体を作り直すとスクロール位置が飛ぶ。
   streamBodyNode = body;
 
-  if (r.status === 'streaming' || r.status === 'starting') {
-    box.appendChild(el('div', 'status', r.status === 'starting' ? '動画を読み込んでいます…' : '要約中…'));
-  }
+  if (r.status === 'streaming' || r.status === 'starting') box.appendChild(waitingNote(r));
+}
+
+const LONG_WAIT_MS = 3 * 60_000;
+
+/** 待っている間の知らせ。止まって見えないように、たった時間を1秒ごとに進める。長くかかっていたら、PC に頼む道も出す */
+function waitingNote(r) {
+  const box = el('div', 'waiting');
+  const now = el('p');
+  const how = el('p', 'sub');
+  const pc = el('button', 'btn', 'やめてPCに頼む');
+  pc.addEventListener('click', () => {
+    running.get(r.videoId)?.abort();
+    requestOnPc(r.videoId, r);
+  });
+  box.append(now, how, pc);
+
+  const tick = () => {
+    const ms = Date.now() - (r.updatedAt || 0); // 要約の途中は、始めた時刻
+    const long = ms > LONG_WAIT_MS && !!LS.clientId;
+    now.textContent = `${r.status === 'starting' ? '動画を読み込んでいます…' : '要約中…'} ${mmss(ms / 1000)}`;
+    how.textContent = !navigator.onLine
+      ? '電波がありません。つながったら受け取ります。'
+      : long
+        ? '時間がかかっています。PCは字幕を読むので、早く終わることがあります。'
+        : r.job
+          ? '長い動画は数分かかります。画面を閉じても進み、次に開いたときに受け取ります。'
+          : '長い動画は数分かかります。終わるまで、この画面を開いておいてください。';
+    pc.hidden = !long;
+  };
+  tick();
+  const timer = setInterval(() => (box.isConnected ? tick() : clearInterval(timer)), 1000);
+  return box;
 }
 
 // 生成中の本文ノード。renderDetail が張り替えるたびに更新する。

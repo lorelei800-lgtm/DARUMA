@@ -115,7 +115,7 @@
         </button>
         <button id="choosePhone" class="choice">
           <span class="ct">スマホで今すぐ要約</span>
-          <span class="cd">Gemini が動画を直接読みます。すぐ読めますが、利用料は多めです</span>
+          <span class="cd">Gemini が動画を直接読みます。PC が無くても読めますが、利用料は多めで、長い動画は数分かかります</span>
         </button>
         <label class="remember"><input type="checkbox" id="chooserRemember" /> 次からは聞かずにこれにする（設定で戻せます）</label>
         <button id="chooserCancel" class="btn">やめる</button>
@@ -165,12 +165,13 @@
           <label for="apiKey">Gemini API キー</label>
           <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="AIza..." />
           <label for="mobileModel">モデル</label>
-          <input id="mobileModel" type="text" spellcheck="false" placeholder="gemini-3.6-flash" />
+          <input id="mobileModel" type="text" spellcheck="false" placeholder="gemini-3.5-flash-lite" />
           <p class="hint">
             キーはこの端末の中だけに保存され、Gemini 以外へは送られません。
             スマホには字幕を取る仕組み（PC版のローカルヘルパー）が無いため、
             <strong>動画そのものを Gemini に読ませます</strong>。
             そのぶん PC 版よりトークンを多く使い、長い動画ほど時間と費用がかかります。
+            要約は Google に預けて作るので、画面を閉じても進みます。預けた分は、受け取ったら消します。
           </p>
           <div class="row">
             <button id="saveApiKey" class="btn primary">保存</button>

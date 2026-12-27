@@ -43,7 +43,15 @@ export const S = {
 export let markStarted;
 export const startUp = new Promise((r) => (markStarted = r));
 
-const DEFAULT_MODEL = 'gemini-3.6-flash';
+// PC の要約と同じモデル。ほぼ考えずに書き始めるので、長い動画でも待つ時間が短く、利用料も安い
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+// v27 までの既定。考えてから書くので、長い動画では何分も黙る。設定の「保存」を押すと既定の名前がそのまま入るので、
+// これが入っている端末は、1回だけ今の既定に替える（その後に設定で選んだものは、そのまま使う）
+const OLD_DEFAULT = 'gemini-3.6-flash';
+if (!localStorage.getItem('daruma.modelMoved')) {
+  if (localStorage.getItem('daruma.model') === OLD_DEFAULT) localStorage.setItem('daruma.model', DEFAULT_MODEL);
+  localStorage.setItem('daruma.modelMoved', '1');
+}
 
 /** 端末に置く設定（localStorage） */
 export const LS = {

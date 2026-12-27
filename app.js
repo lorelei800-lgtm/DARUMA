@@ -32,6 +32,7 @@ import { renderRequests, watchDrive } from './requests.js';
 import { S, markStarted, LS } from './state.js';
 import { sendChanges } from './send.js';
 import { setStatus, $ } from './dom.js';
+import { resumeSummaries } from './run.js';
 import { pullFromDrive } from './pull.js';
 
 (async () => {
@@ -63,13 +64,7 @@ import { pullFromDrive } from './pull.js';
     S.cloudStatus = cachedCloud.status || null;
   }
   renderCloudStatus();
-  // 前回、要約の途中で画面を閉じた分。書きかけを「できた」ことにしない（PC にも送らない）
-  for (const r of S.mobileItems) {
-    if (r.status === 'streaming' || r.status === 'starting') {
-      r.status = 'error';
-      r.error = '途中で止まりました';
-    }
-  }
+  resumeSummaries(); // 前回、要約の途中で画面を閉じた分
   recomputeItems();
   const cachedNotes = await idb.get('notes').catch(() => null);
   if (cachedNotes) applyNotes(cachedNotes);

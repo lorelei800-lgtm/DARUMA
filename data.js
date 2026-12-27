@@ -97,7 +97,7 @@ function settleLocal() {
   S.mobileDeletes = S.mobileDeletes.filter((d) => !((S.pcDeleted[d.videoId] || 0) >= d.at) && now - (d.at || 0) < DELETE_KEEP_MS);
   // 端末で作った要約のうち、消したものと、同じか新しいものを PC が持っているもの。要約の途中の動画には触らない
   const onPc = new Map(S.driveItems.filter((r) => r.quick || r.deep).map((r) => [r.videoId, r.updatedAt || 0]));
-  S.mobileItems = S.mobileItems.filter((r) => r.videoId === running?.videoId || (!isDeleted(r) && !(onPc.get(r.videoId) >= (r.updatedAt || 0))));
+  S.mobileItems = S.mobileItems.filter((r) => running.has(r.videoId) || (!isDeleted(r) && !(onPc.get(r.videoId) >= (r.updatedAt || 0))));
   // 控えが減っただけなので、急いで送らなくてよい。次に送るときに一緒に伝わる（PC は同じ削除を二度当てても同じ）
   if (S.mobileDeletes.length + S.mobileItems.length !== before) saveLocal({ deletes: S.mobileDeletes, mobile: S.mobileItems }, { tell: false });
 }

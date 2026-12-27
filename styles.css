@@ -277,6 +277,11 @@ html, body {
 
 .empty { padding: 60px 24px; text-align: center; color: var(--muted); font-size: 14px; }
 
+/* 要約ができるのを待っている間の知らせ */
+.waiting { font-size: 14px; font-variant-numeric: tabular-nums; }
+.waiting p { margin: 0 0 8px; }
+.waiting .sub { color: var(--muted); font-size: 12.5px; }
+
 /* 途中で止まった・できなかった要約の知らせ。この下に、書けた所までの本文が続く */
 .stopped { margin: 0 0 18px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); font-size: 14px; }
 .stopped p { margin: 0 0 8px; overflow-wrap: anywhere; }

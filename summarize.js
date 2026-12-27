@@ -12,6 +12,9 @@
  *
  * Gemini API がブラウザから直接叩けること（CORS 許可）は実測で確認済み。
  * したがってバックエンドは不要で、API キーは端末内にだけ置く。
+ *
+ * ふだんは、要約を Google に預けて、できたものを受け取る（job.js）。
+ * ここの streamSummary は、つないだまま待つやり方。預けるのを断られたときにだけ使う。
  */
 
 import { fetchWithin, LIMITS } from './net.js';
@@ -66,8 +69,11 @@ export const MOBILE_PROMPT = `
 // 5 秒に 1 コマでも要約の質はほぼ変わらず、映像のぶんの利用料が 1/5 になる（音声はそのまま全部読む）。
 export const VIDEO_FPS = { low: 0.2, normal: 1 };
 
+export const videoUrl = (videoId) => `https://www.youtube.com/watch?v=${videoId}`;
+export const ASK = 'この動画を要約してください。';
+
 function buildBody(videoId, { fps } = {}) {
-  const video = { fileData: { mimeType: 'video/mp4', fileUri: `https://www.youtube.com/watch?v=${videoId}` } };
+  const video = { fileData: { mimeType: 'video/mp4', fileUri: videoUrl(videoId) } };
   if (fps && fps !== 1) video.videoMetadata = { fps };
   return {
     contents: [
@@ -75,7 +81,7 @@ function buildBody(videoId, { fps } = {}) {
         role: 'user',
         parts: [
           video,
-          { text: 'この動画を要約してください。' },
+          { text: ASK },
         ],
       },
     ],
@@ -117,7 +123,8 @@ function parseLine(line) {
   const cand = json.candidates && json.candidates[0];
   if (!cand) return out;
 
-  const text = (cand.content?.parts || []).map((p) => p.text || '').join('');
+  // 考える型のモデルが返す「考えた跡」は、本文ではないので混ぜない
+  const text = (cand.content?.parts || []).map((p) => (p.thought ? '' : p.text || '')).join('');
   if (text) out.push({ text });
   if (cand.finishReason) {
     // 終了理由（信頼度に使う。reliability.js）
@@ -128,20 +135,56 @@ function parseLine(line) {
   return out;
 }
 
+const no = (code, message) => Object.assign(new Error(message), { code });
+
 /** キーに使える文字だけか。全角や改行が混ざると、送る前にブラウザが断り、「つながりませんでした」に見えてしまう */
 export const isKeyText = (s) => /^[\x21-\x7e]+$/.test(s);
+const badKey = () => no('BAD_KEY', 'API キーが正しくありません。設定画面で入れ直してください。');
+
+/** 送る前に、キーがあって、使える文字だけかを見る */
+export function checkKey(apiKey) {
+  if (!apiKey) throw no('NO_API_KEY', 'Gemini API キーが未設定です。設定画面で登録してください。');
+  if (!isKeyText(apiKey)) throw badKey();
+}
+
+/** 断りの返事（JSON の文字列）から、わけの部分を取り出す。配列に入って返ることがある */
+export function faultOf(body) {
+  try {
+    const j = JSON.parse(body);
+    return (Array.isArray(j) ? j[0] : j)?.error || {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Gemini に断られたわけに、名前（code）と文を付ける。
+ *   status … HTTP の番号（預けた後に失敗したときは、番号が無いので 0）
+ *   fault  … { code, status, message }。名前は quota_exceeded と RESOURCE_EXHAUSTED のどちらの形でも来る
+ *            （意味は ai.google.dev/gemini-api/docs/api-errors 。2026-12-27 に確認）
+ * code の BUSY は、待てば通るかもしれないもの。REFUSED と TOO_LONG は、何度試しても同じもの。
+ */
+export function refusal(status, fault, model) {
+  const said = String(fault?.message || '');
+  const name = String(typeof fault?.code === 'string' ? fault.code : fault?.status || '').toLowerCase();
+  if (status === 401 || name === 'authentication' || /API key (not valid|expired)|reported as leaked/i.test(said)) return badKey();
+  if (status === 402 || name === 'payment_required' || /prepa(y|id)|depleted/i.test(said)) return no('NO_BALANCE', 'Geminiの残高がありません。Google AI Studioで足してください。');
+  if (status === 429 || /^(resource_exhausted|quota_exceeded|rate_limit_exceeded|too_many_requests)$/.test(name)) {
+    return no('QUOTA', `${model} のクォータ上限です。無料枠では動画をそのまま読む方式は特に消費が大きくなります。時間を置くか、別のモデルを試してください。`);
+  }
+  if (REFUSALS.includes(name.toUpperCase()) || name === 'content_blocked') return no('REFUSED', 'この動画は、Geminiが読み込みを断りました。');
+  if (/token count|maximum number of tokens/i.test(said)) return no('TOO_LONG', '動画が長すぎて、Geminiが読み切れませんでした。');
+  if (status === 404 || name === 'model_not_found') return no('NO_MODEL', `モデル ${model} が見つかりません。設定画面でモデル名を確認してください。`);
+  if (status === 403 || name === 'permission_denied') return no('DENIED', 'Geminiに断られました。動画が非公開か、このキーではGeminiを使えません。');
+  if ((status >= 500 && status !== 501) || /^(unavailable|service_unavailable|deadline_exceeded|internal|api_error)$/.test(name)) {
+    return no('BUSY', 'Geminiが混み合っています。少し待って、もう一度お試しください。');
+  }
+  return no('NOT_TAKEN', `Geminiが受け付けませんでした（${status || name || '原因不明'}）。${said.slice(0, 200)}`);
+}
 
 /** 要約テキストを少しずつ返す。体感速度はこれで決まる。signal で中止できる。返事が来ないときは、上限（net.js）で打ち切る。 */
 export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
-  if (!apiKey) {
-    const e = new Error('Gemini API キーが未設定です。設定画面で登録してください。');
-    e.code = 'NO_API_KEY';
-    throw e;
-  }
-
-  const BAD_KEY = 'API キーが正しくありません。設定画面で入れ直してください。';
-  if (!isKeyText(apiKey)) throw new Error(BAD_KEY);
-
+  checkKey(apiKey);
   const res = await fetchWithin(
     `${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
     // キーは URL に入れない（URL は、通信の記録や開発者画面に残りやすい）
@@ -149,18 +192,7 @@ export async function* streamSummary({ apiKey, model, videoId, signal, fps }) {
     LIMITS
   );
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    const e = new Error(`Gemini ${res.status}: ${body.slice(0, 300)}`);
-    if (res.status === 429) {
-      e.message = `${model} のクォータ上限です。無料枠では動画をそのまま読む方式は特に消費が大きくなります。時間を置くか、別のモデルを試してください。`;
-    } else if (res.status === 400 && /API key not valid/i.test(body)) {
-      e.message = BAD_KEY;
-    } else if (res.status === 404) {
-      e.message = `モデル ${model} が見つかりません。設定画面でモデル名を確認してください。`;
-    }
-    throw e;
-  }
+  if (!res.ok) throw refusal(res.status, faultOf(await res.text().catch(() => '')), model);
 
   const decoder = new TextDecoder();
   let buffer = '';
